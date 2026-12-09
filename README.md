@@ -62,7 +62,7 @@ Las tareas ya consultadas pueden leerse desde caché según lo disponible. Compl
 
 ## Notificaciones
 
-La campana conserva avisos internos. Perfil → Avisos con la app cerrada registra este dispositivo para Web Push. El emisor externo corre en un ejecutor estándar gratuito de GitHub Actions, en el repositorio público, cada media hora (minutos 17 y 47). Usa identidad OIDC restringida y una clave VAPID privada guardada como secreto del entorno push-production. No usa Blaze ni Cloud Functions para este envío. Los mensajes no exponen importes ni nombres privados.
+La campana conserva avisos internos. Perfil → Avisos con la app cerrada registra este dispositivo para Web Push. El emisor externo corre en un ejecutor estándar gratuito de GitHub Actions, en el repositorio público, cada media hora (minutos 5 y 35). Usa identidad OIDC restringida y una clave VAPID privada guardada como secreto del entorno push-production. No usa Blaze ni Cloud Functions para este envío. Los mensajes no exponen importes ni nombres privados.
 
 Los pagos se revisan desde las 09:00, con tres días de anticipación o mientras estén vencidos, solo para administradores actuales. El resumen se avisa el domingo desde las 18:00. Los recordatorios personales requieren habilitar el horario en Perfil. Las preferencias y deduplicación del modo local siguen disponibles como alternativa con la app abierta.
 
@@ -78,7 +78,7 @@ El modal de evidencia usa `navigator.mediaDevices.getUserMedia` con audio desact
 npm run publish
 ```
 
-Requiere una sesión Firebase autorizada. Publica reglas y Hosting; no habilita servicios nuevos. En esta entrega las reglas y Functions permanecen iguales que v39; la nueva publicación solo cambia Hosting. El directorio Git, funciones, pruebas, scripts, documentos y credenciales están excluidos del sitio. El workflow `.github/workflows/verify.yml` ejecuta build, pruebas y emuladores; no contiene credenciales de despliegue.
+Requiere una sesión Firebase autorizada. Publica reglas y Hosting; no habilita servicios nuevos. Las reglas de Firestore incluyen pagos privados, solicitudes y suscripciones privadas; Functions y Storage no se cambiaron para el emisor gratuito. El directorio Git, funciones, pruebas, scripts, documentos y credenciales están excluidos del sitio. El workflow `.github/workflows/reminders-free.yml` ejecuta el emisor gratuito; las pruebas locales y los emuladores siguen disponibles mediante los scripts de npm.
 
 ## Seguridad y funciones existentes
 
