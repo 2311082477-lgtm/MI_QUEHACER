@@ -9,7 +9,7 @@ Aplicación PWA para organizar tareas de casas, oficinas y talleres. Conserva la
 
 ## Novedades v43
 
-Recordatorios privados de pagos, resumen semanal y solicitudes de tareas con aprobación administrativa. El emisor gratuito de Web Push está preparado, pendiente de conectar GitHub y probar una entrega real con la app cerrada; no se activó facturación. Consulta [validación v43](docs/VALIDACION-V43.md).
+Recordatorios privados de pagos, resumen semanal y solicitudes de tareas con aprobación administrativa. El emisor gratuito de Web Push está conectado mediante GitHub Actions y OIDC. La ejecución 48238309571 terminó correctamente; cada dispositivo debe conceder permiso y registrar su suscripción. No se activó facturación. Consulta [validación v43](docs/VALIDACION-V43.md).
 
 ## Novedades v42
 
@@ -62,13 +62,15 @@ Las tareas ya consultadas pueden leerse desde caché según lo disponible. Compl
 
 ## Notificaciones
 
-La campana mantiene los avisos internos existentes. Perfil > Avisos en este dispositivo solicita permiso y muestra una prueba mediante `ServiceWorkerRegistration.showNotification`. La hora y zona se guardan en el perfil; la activación del dispositivo y la última fecha de aviso se guardan por cuenta y espacio en este navegador. Se consulta cada 30 segundos si la app está ejecutándose; temporizadores en segundo plano pueden ser retrasados por el sistema. Los avisos no incluyen nombres de tareas ni datos privados.
+La campana conserva avisos internos. Perfil → Avisos con la app cerrada registra este dispositivo para Web Push. El emisor externo corre en un ejecutor estándar gratuito de GitHub Actions, en el repositorio público, cada media hora (minutos 17 y 47). Usa identidad OIDC restringida y una clave VAPID privada guardada como secreto del entorno push-production. No usa Blaze ni Cloud Functions para este envío. Los mensajes no exponen importes ni nombres privados.
 
-**Necesita la app abierta**, incluso en otra pestaña. No es push programado con la app cerrada. El código FCM previo se conserva, pero VAPID sigue vacía y el envío de Cloud Functions/Cloud Scheduler no está activado. El criterio genérico de notificaciones se demuestra con campana y avisos del sistema; si se exige expresamente push cerrado, hay que configurar y publicar ese backend por separado.
+Los pagos se revisan desde las 09:00, con tres días de anticipación o mientras estén vencidos, solo para administradores actuales. El resumen se avisa el domingo desde las 18:00. Los recordatorios personales requieren habilitar el horario en Perfil. Las preferencias y deduplicación del modo local siguen disponibles como alternativa con la app abierta.
+
+La hora puede retrasarse por GitHub, red o sistema operativo. En repositorios públicos GitHub suspende cron tras 60 días sin actividad. Se necesita permiso, conexión y navegador compatible; en iPhone se requiere la PWA instalada. Cerrar la app es distinto de forzar la detención del navegador o bloquear los avisos del sistema. La prueba de ejecución del emisor no sustituye una prueba de recepción física.
 
 ## Dispositivo físico
 
-El modal de evidencia usa `navigator.mediaDevices.getUserMedia` con audio desactivado, cámara trasera ideal y tamaño ideal 1600x1200. Hay selección de imagen alternativa, compresión y cierre de pistas. Requiere HTTPS/localhost y permiso. Las pruebas DOM verifican selección, compresión y guardado; la cámara física debe demostrarse con un dispositivo de prueba autorizado.
+El modal de evidencia usa `navigator.mediaDevices.getUserMedia` con audio desactivado, cámara trasera ideal y tamaño ideal 1600x1200. No hay selector de galería: se captura desde cámara, se comprime y se cierran las pistas. Requiere HTTPS/localhost y permiso. Las pruebas DOM verifican captura simulada, compresión y guardado; la cámara física debe demostrarse con un dispositivo de prueba autorizado.
 
 ## Publicación
 
