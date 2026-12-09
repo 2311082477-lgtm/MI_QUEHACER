@@ -1,0 +1,54 @@
+name: Recordatorios gratuitos
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17,47 * * * *'
+permissions:
+  contents: write
+  id-token: write
+concurrency:
+  group: mi-quehacer-free-reminders
+  cancel-in-progress: false
+jobs:
+  reminders:
+    # Public repositories on standard hosted Linux runners: no paid minutes.
+    if: github.event.repository.private == false && vars.FREE_PUSH_READY == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment: push-production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Importar entrega inicial si el repositorio estaba vacío
+        shell: bash
+        run: |
+          if [ ! -f notifications/package.json ]; then
+            python3 - <<'PY'
+          import zipfile, pathlib
+          root = pathlib.Path.cwd().resolve()
+          with zipfile.ZipFile('Mi-Quehacer-source.zip') as archive:
+              for entry in archive.infolist():
+                  target = (root / entry.filename).resolve()
+                  if not target.is_relative_to(root):
+                      raise RuntimeError('Ruta inválida en entrega')
+                  if entry.filename.startswith(('.github/', '.git/')):
+                      continue
+                  archive.extract(entry, root)
+          PY
+            git config user.name 'Mi Quehacer release'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add .
+            git commit -m 'Publicar código fuente de Mi Quehacer y emisor gratuito'
+            git push origin HEAD:main
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix notifications --ignore-scripts
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.PUSH_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.PUSH_SERVICE_ACCOUNT }}
+      - run: npm run send --prefix notifications
+        env:
+          PUSH_VAPID_PUBLIC: ${{ vars.PUSH_VAPID_PUBLIC }}
+          PUSH_VAPID_PRIVATE: ${{ secrets.PUSH_VAPID_PRIVATE }}
