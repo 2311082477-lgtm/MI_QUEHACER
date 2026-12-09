@@ -2,7 +2,7 @@ name: Recordatorios gratuitos
 on:
   workflow_dispatch:
   schedule:
-    - cron: '17,47 * * * *'
+    - cron: '5,35 * * * *'
 permissions:
   contents: write
   id-token: write
