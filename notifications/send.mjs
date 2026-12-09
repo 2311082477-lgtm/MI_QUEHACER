@@ -4,11 +4,13 @@ import webpush from 'web-push';
 import {reminderClock} from '../js/device-notices.js';
 import {paymentAlerts,weekRange} from '../js/team-week.js';
 import {validPushEndpoint} from '../js/web-push.js';
+import {scheduledProbe} from './scheduled-probe.mjs';
 
 // Auth uses GitHub OIDC, never a service-account JSON key in the repository.
 if(!process.env.PUSH_VAPID_PUBLIC||!process.env.PUSH_VAPID_PRIVATE)throw Error('Missing push configuration');
 initializeApp({credential:applicationDefault(),projectId:'casaclean10'});
 const db=getFirestore();webpush.setVapidDetails('https://casaclean10.web.app',process.env.PUSH_VAPID_PUBLIC,process.env.PUSH_VAPID_PRIVATE);
+console.log('Scheduled diagnostic:',await scheduledProbe({db,webpush,validEndpoint:validPushEndpoint}));
 const now=new Date(),state=db.doc('notificationRunner/state'),checkpoint=await state.get();
 let query=db.collection('users').orderBy(FieldPath.documentId()).select('casaId','reminder').limit(10);
 if(checkpoint.get('cursor'))query=query.startAfter(checkpoint.get('cursor'));
