@@ -1,5 +1,5 @@
-import {createWebPush,mountWebPush} from './web-push.js?v=43';
-import {webPushReady,webPushPublicKey} from './web-push-config.js?v=43';
+import {createWebPush,mountWebPush} from './web-push.js?v=45';
+import {webPushReady,webPushPublicKey} from './web-push-config.js?v=45';
 import {mountWeekly,paymentAlerts} from './team-week.js?v=43';
 import {mountTaskPool} from './task-pool.js?v=43';
 import {openCameraCapture} from './camera.js?v=43';
