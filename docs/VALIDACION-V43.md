@@ -16,7 +16,7 @@ Administración publica un resumen mínimo en `houses/{hid}/taskOffers`. Conserv
 
 La aprobación usa una transacción que verifica versión de la tarea, cierra la oferta, cambia responsable y marca la solicitud aprobada. Las reglas exigen esas escrituras juntas. Una solicitud no asigna la tarea por sí sola y dos aprobaciones simultáneas no pueden ganar. Si la tarea se modifica o inicia, se debe cerrar y volver a publicar. Las solicitudes de una oferta cerrada pueden rechazarse conservando su historial.
 
-## Push remoto gratuito preparado, todavía sin activar
+## Push remoto gratuito conectado
 
 `notifications/send.mjs` y `.github/workflows/reminders-free.yml` preparan un emisor externo mediante GitHub Actions y Web Push. No dependen de Cloud Functions ni activan Blaze. El trabajo solo puede ejecutarse en un repositorio público, en main, con FREE_PUSH_READY explícitamente habilitado. Un repositorio privado hace que el trabajo se omita, evitando usar minutos pagados mediante este flujo.
 
@@ -24,7 +24,7 @@ El cliente registra suscripciones privadas en `users/{uid}/webPushDevices`; solo
 
 La identidad propuesta usa federación OIDC restringida al repositorio y main; necesita lectura de Firestore y escritura de estados de entrega, además de eliminación de suscripciones vencidas. IAM de Firestore no limita estos permisos a colecciones; debe aprobarse este alcance antes de crear la identidad. La clave privada VAPID se guardaría como secreto del entorno push-production de GitHub. La persona propietaria autorizó expresamente este alcance. La identidad ya fue creada, restringida al ID del repositorio, main, el workflow de recordatorios y el entorno push-production. La clave VAPID privada permanece fuera del repositorio y no se ha transmitido a GitHub.
 
-**El push cerrado no está activo**: faltan autenticación de GitHub, configuración de sus variables y secreto, publicación del workflow y una prueba real con la PWA cerrada. `webPushReady` sigue falso; la interfaz informa ese estado y bloquea la activación. Los recordatorios locales permanecen disponibles.
+**El emisor remoto ya está conectado**: GitHub está autorizado solo para MI_QUEHACER, el workflow y sus variables están publicados y la clave privada está guardada en push-production. `webPushReady` está activo. La ejecución 48238309571 fue exitosa. Falta confirmar la recepción con una suscripción real y permiso en el dispositivo; no se afirma una prueba física ya completada.
 
 ## Límites de la alternativa gratuita
 
@@ -39,3 +39,8 @@ Fuentes: https://firebase.google.com/products/cloud-messaging ; https://develope
 Se ejecutan las suites existentes de PWA, dominio, interfaz y navegación, más pruebas de límites semanales, privacidad, vencimientos, deduplicación de avisos y solicitudes. En emuladores se valida que un integrante no pueda autoaprobarse, que solo gane una aprobación simultánea y que los datos de pagos y suscripciones sigan privados. No se envían notificaciones reales a usuarios para realizar estas pruebas.
 
 Publicar primero reglas de Firestore y después Hosting. Functions y Storage no cambian. El workflow remoto se activa solo tras revisar acceso, conectar GitHub y comprobar una entrega real. Hosting excluye `notifications/**`, pruebas, Git, reglas y documentación.
+
+
+## Activación del emisor
+
+GitHub conectado solo a MI_QUEHACER. Se configuró push-production, restringido a main, con secreto VAPID y variables de identidad. La ejecución 48238309571 terminó correctamente después de ajustar el subject OIDC al formato inmutable vigente de GitHub. El registro de cada dispositivo requiere permiso; la prueba real de recepción debe comprobarse por separado. Firebase permanece sin facturación.
