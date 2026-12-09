@@ -1,0 +1,8 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createECDH,randomBytes} from 'node:crypto';
+import webpush from 'web-push';
+import {validPushEndpoint,createWebPush} from '../js/web-push.js';
+test('Only known HTTPS push services are accepted',()=>{assert(validPushEndpoint('https://fcm.googleapis.com/fcm/send/demo'));assert(validPushEndpoint('https://web.push.apple.com/demo'));for(const p of ['http://fcm.googleapis.com/demo','https://fcm.googleapis.com.evil.test/demo','https://localhost/private','https://user:secret@fcm.googleapis.com/demo'])assert(!validPushEndpoint(p));});
+test('Encrypted Web Push payload can be prepared without sending or persisting keys',()=>{const vapid=webpush.generateVAPIDKeys(),receiver=createECDH('prime256v1');receiver.generateKeys();const request=webpush.generateRequestDetails({endpoint:'https://fcm.googleapis.com/fcm/send/demo',keys:{p256dh:receiver.getPublicKey().toString('base64url'),auth:randomBytes(16).toString('base64url')}},JSON.stringify({mq:true,title:'Mi Quehacer',body:'Revisa tus avisos.'}),{vapidDetails:{subject:'https://casaclean10.web.app',publicKey:vapid.publicKey,privateKey:vapid.privateKey},TTL:86400});assert(request.body.length>0);assert.equal(request.headers['Content-Encoding'],'aes128gcm');assert(request.headers.Authorization.includes('vapid'));assert(!request.body.includes(Buffer.from('Revisa tus avisos.')));});
+test('Unconfigured relay cannot ask for permission or write subscriptions',async()=>{const c=createWebPush({context:()=>({uid:'u',houseId:'h'}),ready:false,publicKey:'',sdk:{},db:{},env:{}});await assert.rejects(c.enable(),/todavía no está conectado/);});

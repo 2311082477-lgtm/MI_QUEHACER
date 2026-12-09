@@ -1,0 +1,705 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isSelf(uid) { return signedIn() && request.auth.uid == uid; }
+    function member(houseId) {
+      return signedIn() && exists(/databases/$(database)/documents/houses/$(houseId)/members/$(request.auth.uid));
+    }
+    function restricted(houseId){return signedIn() && get(/databases/$(database)/documents/houses/$(houseId)/members/$(request.auth.uid)).data.get('restricted',false);}
+    function owner(houseId) {
+      return signedIn() && get(/databases/$(database)/documents/houses/$(houseId)).data.propietarioId == request.auth.uid;
+    }
+    function admin(houseId) {
+      return !restricted(houseId) && (owner(houseId) || (member(houseId) && get(/databases/$(database)/documents/houses/$(houseId)/members/$(request.auth.uid)).data.rol in ['admin','administrador']));
+    }
+    function localNow(houseId) { return request.time + duration.value(get(/databases/$(database)/documents/houses/$(houseId)).data.get('dayOffsetMinutes',-360),'m'); }
+    function dateOf(key) { let parts = key.split('-'); return timestamp.date(int(parts[0]),int(parts[1]),int(parts[2])); }
+    function isToday(houseId,key) { return key is string && key.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') && dateOf(key) == localNow(houseId).date(); }
+    function validTaskClock(data){return (data.get('inicioMinutos',null)==null || (data.inicioMinutos is int && data.inicioMinutos>=0 && data.inicioMinutos<=1439)) && data.get('icono','📌') is string && data.get('icono','📌').size()<=16;}
+
+    function changeEligible(t){return t.completada==false && t.get('estado','pendiente')=='pendiente' && !('evidenciaActualId' in t) && !('selectionRoundId' in t) && !('rescueId' in t) && t.get('recurrenteGenerada',false)==false;}
+    function noActiveChange(hid,t){let id=t.get('changeRequestId','');return id=='' || !exists(/databases/$(database)/documents/houses/$(hid)/taskChanges/$(id)) || !(get(/databases/$(database)/documents/houses/$(hid)/taskChanges/$(id)).data.status in ['pending','countered']);}
+    function noActiveChangeAfter(hid,t){let id=t.get('changeRequestId','');return id=='' || !existsAfter(/databases/$(database)/documents/houses/$(hid)/taskChanges/$(id)) || !(getAfter(/databases/$(database)/documents/houses/$(hid)/taskChanges/$(id)).data.status in ['pending','countered']);}
+    function changeSnapshotValid(s,t){return s is map && s.keys().hasOnly(['nombre','fecha','minutos','inicio','prioridad']) && s.nombre==t.nombre && s.fecha==t.fecha && s.minutos==t.get('duracionMinutos',15) && s.inicio==t.get('inicioMinutos',null) && s.prioridad==t.get('prioridad','Media');}
+    function changeParty(hid,r){return member(hid)&&request.auth.uid in r.participants;}
+    function changeCreate(hid,id,r){
+      let t=get(/databases/$(database)/documents/houses/$(hid)/tasks/$(r.taskId)).data;
+      let after=getAfter(/databases/$(database)/documents/houses/$(hid)/tasks/$(r.taskId)).data;
+      return member(hid)&&r.keys().hasOnly(['type','status','taskId','fromUid','toUid','participants','fromName','toName','source','sourceVersion','createdAt','readBy'])
+        && r.type in ['transfer','swap']&&r.status=='pending'&&r.fromUid==request.auth.uid&&r.toUid!=r.fromUid&&r.participants==[r.fromUid,r.toUid]&&r.readBy==[r.fromUid]
+        && r.fromName==get(/databases/$(database)/documents/houses/$(hid)/members/$(r.fromUid)).data.nombre&&r.toName==get(/databases/$(database)/documents/houses/$(hid)/members/$(r.toUid)).data.nombre
+        && r.createdAt==request.time&&r.sourceVersion==request.time&&changeEligible(t)&&t.asignadoA==r.fromUid&&noActiveChange(hid,t)&&changeSnapshotValid(r.source,t)
+        && after.changeRequestId==id&&after.fechaActualizacion==request.time;
+    }
+    function changeCounter(hid,id,b,a){
+      let t=get(/databases/$(database)/documents/houses/$(hid)/tasks/$(a.offeredTaskId)).data;
+      let source=get(/databases/$(database)/documents/houses/$(hid)/tasks/$(b.taskId)).data;
+      let after=getAfter(/databases/$(database)/documents/houses/$(hid)/tasks/$(a.offeredTaskId)).data;
+      return member(hid)&&request.auth.uid==b.toUid&&b.type=='swap'&&b.status=='pending'&&a.status=='countered'
+        && a.diff(b).affectedKeys().hasOnly(['status','offeredTaskId','target','targetVersion','offeredAt','readBy'])&&a.readBy==[request.auth.uid]
+        && a.offeredAt==request.time&&a.targetVersion==request.time&&a.offeredTaskId!=b.taskId&&changeEligible(t)&&t.asignadoA==b.toUid&&noActiveChange(hid,t)&&changeSnapshotValid(a.target,t)
+        && changeEligible(source)&&source.asignadoA==b.fromUid&&source.fechaActualizacion==b.sourceVersion&&after.changeRequestId==id&&after.fechaActualizacion==request.time;
+    }
+    function changeActor(r){return (r.type=='transfer'&&r.status=='pending'&&request.auth.uid==r.toUid)||(r.type=='swap'&&r.status=='countered'&&request.auth.uid==r.fromUid);}
+    function changeAccepted(hid,id,b,a){
+      let t=get(/databases/$(database)/documents/houses/$(hid)/tasks/$(b.taskId)).data;
+      let after=getAfter(/databases/$(database)/documents/houses/$(hid)/tasks/$(b.taskId)).data;
+      return changeParty(hid,b)&&changeActor(b)&&a.status=='accepted'&&a.decidedBy==request.auth.uid&&a.decidedAt==request.time&&a.readBy==[request.auth.uid]
+        && a.diff(b).affectedKeys().hasOnly(['status','decidedBy','decidedAt','readBy'])&&changeEligible(t)&&t.asignadoA==b.fromUid&&t.changeRequestId==id&&t.fechaActualizacion==b.sourceVersion
+        && after.asignadoA==b.toUid&&after.fechaActualizacion==request.time
+        && (b.type=='transfer'||swapAcceptedTasks(hid,id,b));
+    }
+    function swapAcceptedTasks(hid,id,r){let t=get(/databases/$(database)/documents/houses/$(hid)/tasks/$(r.offeredTaskId)).data;let after=getAfter(/databases/$(database)/documents/houses/$(hid)/tasks/$(r.offeredTaskId)).data;return changeEligible(t)&&t.asignadoA==r.toUid&&t.changeRequestId==id&&t.fechaActualizacion==r.targetVersion&&after.asignadoA==r.fromUid&&after.fechaActualizacion==request.time;}
+    function closeChange(hid,b,a){return member(hid)&&b.status in ['pending','countered']&&a.diff(b).affectedKeys().hasOnly(['status','decidedBy','decidedAt','readBy'])&&a.decidedBy==request.auth.uid&&a.decidedAt==request.time&&a.readBy==(request.auth.uid in b.participants?[request.auth.uid]:[])&&((a.status=='rejected'&&request.auth.uid==b.toUid)||(a.status=='cancelled'&&(request.auth.uid==b.fromUid||admin(hid))));}
+    function changeRead(hid,b,a){return member(hid)&&request.auth.uid in b.participants&&a.diff(b).affectedKeys().hasOnly(['readBy'])&&!(request.auth.uid in b.readBy)&&a.readBy is list&&a.readBy.size()==b.readBy.size()+1&&a.readBy.size()<=2&&a.readBy.hasAll(b.readBy)&&a.readBy.hasOnly(b.participants)&&request.auth.uid in a.readBy;}
+    function taskChangeLink(hid,taskId){let id=request.resource.data.changeRequestId;let r=getAfter(/databases/$(database)/documents/houses/$(hid)/taskChanges/$(id)).data;return member(hid)&&changeEligible(resource.data)&&resource.data.asignadoA==request.auth.uid&&noActiveChange(hid,resource.data)&&request.resource.data.diff(resource.data).affectedKeys().hasOnly(['changeRequestId','fechaActualizacion'])&&request.resource.data.fechaActualizacion==request.time&&((r.status=='pending'&&r.taskId==taskId&&r.fromUid==request.auth.uid&&r.createdAt==request.time&&!exists(/databases/$(database)/documents/houses/$(hid)/taskChanges/$(id)))||(r.status=='countered'&&r.offeredTaskId==taskId&&r.toUid==request.auth.uid&&r.offeredAt==request.time&&get(/databases/$(database)/documents/houses/$(hid)/taskChanges/$(id)).data.status=='pending'));}
+    function taskChangeAssignment(hid,taskId){let r=get(/databases/$(database)/documents/houses/$(hid)/taskChanges/$(resource.data.changeRequestId)).data;let after=getAfter(/databases/$(database)/documents/houses/$(hid)/taskChanges/$(resource.data.changeRequestId)).data;return member(hid)&&changeActor(r)&&after.status=='accepted'&&after.decidedBy==request.auth.uid&&after.decidedAt==request.time&&changeEligible(resource.data)&&request.resource.data.diff(resource.data).affectedKeys().hasOnly(['asignadoA','fechaActualizacion'])&&request.resource.data.fechaActualizacion==request.time&&exists(/databases/$(database)/documents/houses/$(hid)/members/$(request.resource.data.asignadoA))&&availableOnDate(hid,request.resource.data)&&((r.taskId==taskId&&resource.data.asignadoA==r.fromUid&&request.resource.data.asignadoA==r.toUid&&resource.data.fechaActualizacion==r.sourceVersion)||(r.type=='swap'&&r.offeredTaskId==taskId&&resource.data.asignadoA==r.toUid&&request.resource.data.asignadoA==r.fromUid&&resource.data.fechaActualizacion==r.targetVersion));}
+    function taskChangeGet(hid,taskId){let r=get(/databases/$(database)/documents/houses/$(hid)/taskChanges/$(resource.data.changeRequestId)).data;return changeParty(hid,r)&&r.status in ['pending','countered']&&changeEligible(resource.data)&&(r.taskId==taskId||(r.get('offeredTaskId','')==taskId&&r.status=='countered'));}
+
+
+    // Servicios privados de administración. Importes enteros en centavos MXN.
+    function dateKey(v){return v is string && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') && dateOf(v).year()>=2000 && dateOf(v).year()<=2199;}
+    function validService(s){return s.keys().hasOnly(['name','amountCents','currency','nextDueDate','anchorDay','frequency','note','active','createdBy','createdAt','updatedAt']) && s.name is string && s.name.size()>=2 && s.name.size()<=80 && s.amountCents is int && s.amountCents>0 && s.amountCents<=999999999 && s.currency=='MXN' && dateKey(s.nextDueDate) && s.anchorDay is int && s.anchorDay>=1 && s.anchorDay<=31 && s.frequency in ['once','weekly','monthly','yearly'] && s.note is string && s.note.size()<=300 && s.active is bool && s.createdBy is string;}
+    function serviceAdvanced(s,a){let b=dateOf(s.nextDueDate);let n=dateOf(a.nextDueDate);return a.amountCents==s.amountCents && a.currency==s.currency && a.name==s.name && a.frequency==s.frequency && a.anchorDay==s.anchorDay && a.note==s.note && a.createdAt==s.createdAt && a.createdBy==s.createdBy && a.updatedAt==request.time && (s.frequency=='once'?(a.active==false && a.nextDueDate==s.nextDueDate):(a.active==true && (s.frequency=='weekly'?n==b+duration.value(7,'d'):(n.year()==(s.frequency=='yearly'?b.year()+1:b.year()+(b.month()==12?1:0)) && n.month()==(s.frequency=='yearly'?b.month():(b.month()==12?1:b.month()+1)) && n.day()<=s.anchorDay && (n.day()==s.anchorDay || (n+duration.value(1,'d')).month()!=n.month())))));}
+    function paidService(hid,id,p){let s=get(/databases/$(database)/documents/houses/$(hid)/services/$(p.serviceId)).data;let a=getAfter(/databases/$(database)/documents/houses/$(hid)/services/$(p.serviceId)).data;return admin(hid) && p.keys().hasOnly(['serviceId','serviceName','dueDate','amountCents','currency','paidBy','paidAt']) && id==p.serviceId+'_'+p.dueDate && s.active==true && p.serviceName==s.name && p.dueDate==s.nextDueDate && p.amountCents==s.amountCents && p.currency=='MXN' && p.paidBy==request.auth.uid && p.paidAt==request.time && serviceAdvanced(s,a);}
+    function validNeed(n){return n.keys().hasOnly(['name','quantity','note','createdBy','createdName','createdAt','updatedAt','status','fulfilledBy','fulfilledAt','taskName']) && n.name is string && n.name.size()>=2 && n.name.size()<=100 && n.quantity is string && n.quantity.size()<=40 && n.note is string && n.note.size()<=300 && n.taskName is string && n.taskName.size()<=100 && n.createdName is string && n.createdName.size()<=100 && n.status in ['pending','obtained'];}
+    function needEdit(hid,b,a){return member(hid) && validNeed(a) && a.updatedAt==request.time && (((admin(hid)||(b.createdBy==request.auth.uid && b.status=='pending')) && a.diff(b).affectedKeys().hasOnly(['name','quantity','note','updatedAt'])) || (admin(hid) && a.diff(b).affectedKeys().hasOnly(['status','fulfilledBy','fulfilledAt','updatedAt']) && a.status!=b.status && (a.status=='obtained'?(a.fulfilledBy==request.auth.uid && a.fulfilledAt==request.time):(a.fulfilledBy==null && a.fulfilledAt==null))));}
+    // La programación nunca entrega puntos: solo prepara una instancia de HOY.
+    function validActivityPlan(hid,id,p){return id.matches('^[a-zA-Z0-9-]{1,60}$') && p.keys().hasOnly(['nombre','asignadoA','startDate','endDate','days','inicioMinutos','duracionMinutos','areaId','descripcion','objeto','activa','version','createdBy','createdAt','updatedAt']) && p.nombre is string && p.nombre.size()>=2 && p.nombre.size()<=100 && p.descripcion is string && p.descripcion.size()<=400 && p.asignadoA is string && exists(/databases/$(database)/documents/houses/$(hid)/members/$(p.asignadoA)) && dateKey(p.startDate) && (p.endDate=='' || (dateKey(p.endDate) && p.endDate>=p.startDate)) && p.days is list && p.days.size()>=1 && p.days.size()<=7 && p.days.toSet().size()==p.days.size() && p.days.hasOnly([0,1,2,3,4,5,6]) && p.inicioMinutos is int && p.inicioMinutos>=0 && p.inicioMinutos<=1439 && validDuration(p) && p.inicioMinutos+p.duracionMinutos<=1440 && p.activa is bool && p.version is int && p.version>=1 && p.version<=1000000000 && validTaskObject(p) && validTaskArea(hid,p);}
+    function plannedTask(hid,taskId,t){let p=get(/databases/$(database)/documents/houses/$(hid)/activityPlans/$(t.planId)).data;let o=getAfter(/databases/$(database)/documents/houses/$(hid)/planOccurrences/$(taskId)).data;return o.planId==t.planId && o.date==t.fecha && o.taskId==taskId && o.uid==t.asignadoA && o.createdAt==request.time && member(hid) && (admin(hid)||p.asignadoA==request.auth.uid) && t.keys().hasOnly(['planId','planVersion','nombre','descripcion','instrucciones','categoria','asignadoA','fecha','inicioMinutos','duracionMinutos','icono','areaId','objeto','prioridad','frecuencia','serieId','completada','estado','creadoPor','fechaCreacion','fechaActualizacion']) && p.activa==true && isToday(hid,t.fecha) && t.fecha>=p.startDate && (p.endDate==''||t.fecha<=p.endDate) && (dateOf(t.fecha).dayOfWeek()-1) in p.days && taskId=='plan_'+t.planId+'_'+t.fecha && t.serieId=='plan_'+t.planId && t.planVersion==p.version && t.nombre==p.nombre && t.descripcion==p.descripcion && t.instrucciones=='' && t.categoria=='Otros' && t.asignadoA==p.asignadoA && t.inicioMinutos==p.inicioMinutos && t.duracionMinutos==p.duracionMinutos && t.areaId==p.areaId && t.objeto==p.objeto && t.icono=='📌' && t.prioridad=='Media' && t.frecuencia=='Una vez' && t.creadoPor==p.createdBy && availableOnDate(hid,t);}
+    function missingPlannedTask(hid,id){let parts=id.split('_');return member(hid) && id.matches('^plan_[a-zA-Z0-9-]{1,60}_[0-9]{4}-[0-9]{2}-[0-9]{2}$') && get(/databases/$(database)/documents/houses/$(hid)/activityPlans/$(parts[1])).data.asignadoA==request.auth.uid;}
+
+    function validDuration(data) { return data.get('duracionMinutos',15) is int && data.get('duracionMinutos',15) >= 1 && data.get('duracionMinutos',15) <= 720; }
+
+    function ageYears(houseId,birth){let b=dateOf(birth);let n=localNow(houseId);return n.year()-b.year()-((n.month()<b.month() || (n.month()==b.month() && n.day()<b.day()))?1:0);}
+    function profileCanEdit(houseId,uid){let m=get(/databases/$(database)/documents/houses/$(houseId)/members/$(uid)).data;let ref=/databases/$(database)/documents/houses/$(houseId)/privateProfiles/$(uid);return admin(houseId)||(isSelf(uid)&&member(houseId)&&!m.get('restricted',false)&&!m.get('supervised',false)&&(!exists(ref)||(ageYears(houseId,get(ref).data.fechaNacimiento)>=18&&!(get(ref).data.get('modeOverride','auto') in ['peque','nino']))));}
+    function modeForYears(years,mode){return mode in ['peque','nino']?mode:mode=='normal'?(years<18?'adolescente':'adulto'):years<=5?'peque':years<=12?'nino':years<=17?'adolescente':'adulto';}
+    function profileAfterValid(houseId,uid,p){
+      let after=getAfter(/databases/$(database)/documents/houses/$(houseId)/members/$(uid)).data;
+      let old=get(/databases/$(database)/documents/houses/$(houseId)/members/$(uid)).data;
+      let years=ageYears(houseId,p.fechaNacimiento);
+      return p.keys().hasAll(['fechaNacimiento','modeOverride','updatedBy','updatedAt']) && p.keys().hasOnly(['fechaNacimiento','modeOverride','updatedBy','updatedAt','consentBy','consentAt'])
+        && p.fechaNacimiento is string && p.fechaNacimiento.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') && years>=0 && years<=120 && dateOf(p.fechaNacimiento)<=localNow(houseId).date()
+        && p.modeOverride in ['auto','peque','nino','normal'] && p.updatedBy==request.auth.uid && p.updatedAt==request.time
+        && (uid!=request.auth.uid || admin(houseId) || p.modeOverride==(exists(/databases/$(database)/documents/houses/$(houseId)/privateProfiles/$(uid))?get(/databases/$(database)/documents/houses/$(houseId)/privateProfiles/$(uid)).data.get('modeOverride','auto'):'auto'))
+        && after.ageMode==modeForYears(years,p.modeOverride) && after.restricted==(old.get('supervised',false)||years<18) && (years>=18||old.rol=='integrante');
+    }
+    function derivedProfileUpdate(houseId,uid){
+      let p=getAfter(/databases/$(database)/documents/houses/$(houseId)/privateProfiles/$(uid)).data;
+      let years=ageYears(houseId,p.fechaNacimiento);
+      return p.updatedAt==request.time && p.updatedBy==request.auth.uid && profileCanEdit(houseId,uid)
+        && request.resource.data.ageMode==modeForYears(years,p.modeOverride)
+        && request.resource.data.restricted==(resource.data.get('supervised',false)||years<18)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ageMode','restricted']);
+    }
+    function avatarValid(a){return a is map && a.keys().hasOnly(['piel','estilo','pelo','ropa','fondo','extra']) && avNum(a,'piel',5) && avNum(a,'estilo',5) && avNum(a,'pelo',7) && avNum(a,'ropa',7) && avNum(a,'fondo',7) && avNum(a,'extra',3);}
+    function avNum(a,k,max){return a[k] is int && a[k]>=0 && a[k]<=max;}
+    function validHours(data) {
+      let days = data.get('minutosSemana',[60,60,60,60,60,60,60]);
+      return days is list && days.size() == 7
+        && days[0] is int && days[0] >= 0 && days[0] <= 1440
+        && days[1] is int && days[1] >= 0 && days[1] <= 1440
+        && days[2] is int && days[2] >= 0 && days[2] <= 1440
+        && days[3] is int && days[3] >= 0 && days[3] <= 1440
+        && days[4] is int && days[4] >= 0 && days[4] <= 1440
+        && days[5] is int && days[5] >= 0 && days[5] <= 1440
+        && days[6] is int && days[6] >= 0 && days[6] <= 1440
+        && data.get('finJornada',20) is int && data.get('finJornada',20) >= 0 && data.get('finJornada',20) <= 23
+        && data.get('funcion','') is string && data.get('funcion','').size() <= 60;
+    }
+    function repeatAllowed(houseId,source) {
+      let today = localNow(houseId);
+      let endHour = get(/databases/$(database)/documents/houses/$(houseId)/members/$(request.auth.uid)).data.get('finJornada',get(/databases/$(database)/documents/houses/$(houseId)).data.get('dayEndHour',20));
+      return member(houseId) && (source.asignadoA == request.auth.uid || admin(houseId))
+        && !('planId' in source) && source.get('recurrenteGenerada',false) == false && !('selectionRoundId' in source)
+        && source.get('estado','pendiente') != 'pendiente_revision'
+        && (dateOf(source.fecha) < today.date() || (dateOf(source.fecha) == today.date() && today.hours() >= endHour));
+    }
+    function repeatDateAllowed(houseId,source,target) {
+      let today = localNow(houseId).date();
+      let sourceDay = dateOf(source.fecha);
+      let next = dateOf(target);
+      return next > sourceDay && next >= today
+        && (source.frecuencia in ['Una vez','Diariamente'] ? next == (sourceDay < today && !isToday(houseId,source.get('completionDayKey','')) ? today : today + duration.value(1,'d')) : next <= today + duration.value(32,'d'));
+    }
+    function repeatSourceUpdate(houseId,taskId) {
+      let data = request.resource.data;
+      return repeatAllowed(houseId,resource.data)
+        && data.diff(resource.data).affectedKeys().hasOnly(['recurrenteGenerada','siguienteTareaId','fechaActualizacion'])
+        && data.recurrenteGenerada == true && data.fechaActualizacion == request.time
+        && getAfter(/databases/$(database)/documents/houses/$(houseId)/tasks/$(data.siguienteTareaId)).data.origenRecurrencia == taskId;
+    }
+    function sameWalletMeta(before,after) {
+      return after.earned == before.earned && after.lastCredit == before.lastCredit && after.lastClaim == before.lastClaim;
+    }
+    function reserveWallet(houseId,uid,before,after) {
+      let ref = /databases/$(database)/documents/houses/$(houseId)/rewardRequests/$(after.lastRequest);
+      let req = getAfter(ref).data;
+      return isSelf(uid) && !exists(ref) && req.uid == uid && req.status == 'pendiente' && req.createdAt == request.time
+        && sameWalletMeta(before,after) && after.lastDecision == before.get('lastDecision','')
+        && after.balance == before.balance - req.costo && after.reserved == before.get('reserved',0) + req.costo;
+    }
+    function decideWallet(houseId,uid,before,after) {
+      let ref = /databases/$(database)/documents/houses/$(houseId)/rewardRequests/$(after.lastDecision);
+      let req = getAfter(ref).data;
+      return admin(houseId) && get(ref).data.status == 'pendiente' && req.uid == uid && req.decidedAt == request.time && req.decidedBy == request.auth.uid
+        && req.status in ['aprobada','rechazada'] && sameWalletMeta(before,after)
+        && after.lastRequest == before.get('lastRequest','')
+        && after.reserved == before.get('reserved',0) - req.costo
+        && after.balance == before.balance + (req.status == 'rechazada' ? req.costo : 0);
+    }
+    function validQueue(data) {
+      return data.keys().hasOnly(['nextTicket','nextDecision','lastScheduledDate','lastRequest','lastDecision'])
+        && data.nextTicket is int && data.nextDecision is int && data.nextTicket >= data.nextDecision && data.nextDecision >= 0
+        && data.lastScheduledDate is string && data.lastScheduledDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.lastRequest is string && data.lastDecision is string;
+    }
+    function queueRequest(houseId,rewardId,before,after) {
+      let ref = /databases/$(database)/documents/houses/$(houseId)/rewardRequests/$(after.lastRequest);
+      let req = getAfter(ref).data;
+      return member(houseId) && validQueue(after) && !exists(ref) && req.uid == request.auth.uid && req.rewardId == rewardId && req.status == 'pendiente' && req.createdAt == request.time
+        && req.ticket == before.nextTicket && after.nextTicket == before.nextTicket + 1
+        && after.nextDecision == before.nextDecision && after.lastScheduledDate == before.lastScheduledDate && after.lastDecision == before.lastDecision;
+    }
+    function queueDecision(houseId,rewardId,before,after) {
+      let ref = /databases/$(database)/documents/houses/$(houseId)/rewardRequests/$(after.lastDecision);
+      let req = getAfter(ref).data;
+      return admin(houseId) && validQueue(after) && get(ref).data.status == 'pendiente' && req.rewardId == rewardId && req.decidedBy == request.auth.uid && req.decidedAt == request.time
+        && req.ticket == before.nextDecision && after.nextDecision == before.nextDecision + 1 && after.nextTicket == before.nextTicket && after.lastRequest == before.lastRequest
+        && after.lastScheduledDate == (req.status == 'aprobada' && req.calendar ? req.calendarDate : before.lastScheduledDate);
+    }
+    function canRequestAgain(houseId,priorId) {
+      let prior = get(/databases/$(database)/documents/houses/$(houseId)/rewardRequests/$(priorId)).data;
+      return prior.status == 'rechazada' || (prior.status == 'aprobada' && (prior.calendarDate != '' ? dateOf(prior.calendarDate) < localNow(houseId).date() : prior.decidedAt < request.time - duration.value(1,'d')));
+    }
+    function requestCreate(houseId,requestId,data) {
+      let item = get(/databases/$(database)/documents/houses/$(houseId)/rewardCatalog/$(data.rewardId)).data;
+      let qref = /databases/$(database)/documents/houses/$(houseId)/rewardQueues/$(data.rewardId);
+      let wallet = getAfter(/databases/$(database)/documents/houses/$(houseId)/starWallets/$(request.auth.uid)).data;
+      let intent = getAfter(/databases/$(database)/documents/houses/$(houseId)/rewardIntents/$(data.rewardId + '_' + request.auth.uid)).data;
+      return member(houseId) && data.keys().hasOnly(['uid','rewardId','nombre','costo','calendar','ticket','status','createdAt','seenByUser'])
+        && data.uid == request.auth.uid && data.status == 'pendiente' && data.createdAt == request.time && data.seenByUser == true
+        && data.costo is int && data.costo > 0 && item.activa == true && data.costo == item.costo && data.nombre == item.nombre
+        && data.calendar == item.get('requiereTurno',true) && data.ticket is int && data.ticket >= 0
+        && data.ticket == (exists(qref) ? get(qref).data.nextTicket : 0)
+        && getAfter(qref).data.lastRequest == requestId && getAfter(qref).data.nextTicket == data.ticket + 1
+        && wallet.lastRequest == requestId && intent.requestId == requestId;
+    }
+    function requestDecision(houseId,requestId,before,after) {
+      let qref = /databases/$(database)/documents/houses/$(houseId)/rewardQueues/$(before.rewardId);
+      let previousDate = dateOf(get(qref).data.lastScheduledDate);
+      let today = localNow(houseId).date();
+      let expected = previousDate >= today ? previousDate + duration.value(1,'d') : today;
+      return admin(houseId) && before.status == 'pendiente'
+        && after.diff(before).affectedKeys().hasOnly(['status','decidedBy','decidedAt','calendarDate','seenByUser'])
+        && after.status in ['aprobada','rechazada'] && after.decidedBy == request.auth.uid && after.decidedAt == request.time && after.seenByUser == false
+        && before.ticket == get(qref).data.nextDecision && getAfter(qref).data.lastDecision == requestId && getAfter(qref).data.nextDecision == before.ticket + 1
+        && getAfter(/databases/$(database)/documents/houses/$(houseId)/starWallets/$(before.uid)).data.lastDecision == requestId
+        && (after.status == 'aprobada' && before.calendar ? (dateOf(after.calendarDate) == expected
+          && getAfter(/databases/$(database)/documents/houses/$(houseId)/rewardCalendar/$(before.rewardId + '_' + after.calendarDate)).data.requestId == requestId) : after.calendarDate == '');
+    }
+    function validIntent(houseId,id,data) {
+      let ref = /databases/$(database)/documents/houses/$(houseId)/rewardRequests/$(data.requestId);
+      let req = getAfter(ref).data;
+      return member(houseId) && data.keys().hasOnly(['uid','rewardId','requestId','updatedAt'])
+        && data.uid == request.auth.uid && id == data.rewardId + '_' + request.auth.uid && data.updatedAt == request.time
+        && !exists(ref) && req.uid == request.auth.uid && req.rewardId == data.rewardId && req.status == 'pendiente' && req.createdAt == request.time;
+    }
+
+    function validInlinePhoto(data) {
+      return data.inlinePhoto is string && data.inlinePhoto.size() > 100 && data.inlinePhoto.size() <= 360000
+        && data.inlinePhoto.matches('^data:image/jpeg;base64,/9j/[A-Za-z0-9+/=]+$')
+        && data.contentType == 'image/jpeg' && data.size is int && data.size > 0 && data.size <= 260000;
+    }
+    function validTaskObject(data) {
+      return data.get('objeto','otro') in ['otro','piso','cama','mesa','sofa','lavabo','wc','regadera','estufa','ropa','basura','mostrador','estante','refri','caja','herramientas'];
+    }
+    function validRoomLayout(data) {
+      return !('plano' in data) || (data.plano is map && data.plano.keys().hasAll(['orden','ancho','alto','piso'])
+        && data.plano.keys().hasOnly(['orden','ancho','alto','piso'])
+        && data.plano.orden is int && data.plano.orden >= 0 && data.plano.orden <= 10000
+        && data.plano.ancho is int && data.plano.ancho >= 1 && data.plano.ancho <= 6
+        && data.plano.alto is int && data.plano.alto >= 1 && data.plano.alto <= 4
+        && data.plano.piso in ['madera','baldosa','mosaico','verde','cemento']);
+    }
+    function dependencyReady(houseId,data){let prev=data.get('dependsOnId','');return prev=='' || get(/databases/$(database)/documents/houses/$(houseId)/tasks/$(prev)).data.get('limiteMinutos',null)==null || get(/databases/$(database)/documents/houses/$(houseId)/tasks/$(prev)).data.completada==true || localNow(houseId) <= dateOf(get(/databases/$(database)/documents/houses/$(houseId)/tasks/$(prev)).data.fecha)+duration.value(get(/databases/$(database)/documents/houses/$(houseId)/tasks/$(prev)).data.limiteMinutos,'m');}
+    function inlineTaskCompletion(houseId,taskId) {
+      let data = request.resource.data;
+      let evidence = getAfter(/databases/$(database)/documents/houses/$(houseId)/tasks/$(taskId)/evidence/$(data.evidenciaActualId)).data;
+      let daily = getAfter(/databases/$(database)/documents/houses/$(houseId)/dailySubmissions/$(resource.data.get('serieId',taskId) + '_' + data.completionDayKey)).data;
+      return member(houseId) && resource.data.asignadoA == request.auth.uid && !('selectionRoundId' in resource.data)
+        && resource.data.get('rescueId','') == '' && dependencyReady(houseId,resource.data)
+        && resource.data.completada == false && resource.data.get('estado','pendiente') in ['pendiente','en_progreso','rechazada']
+        && dateOf(resource.data.fecha) <= localNow(houseId).date() && isToday(houseId,data.completionDayKey)
+        && data.diff(resource.data).affectedKeys().hasOnly(['completada','estado','evidenciaActualId','entregadaEn','fechaCompletada','completadaPor','fechaActualizacion','motivoRechazo','completionDayKey'])
+        && data.completada == true && data.estado == 'completada' && data.completadaPor == request.auth.uid
+        && data.entregadaEn == request.time && data.fechaCompletada == request.time && data.fechaActualizacion == request.time
+        && evidence.usuarioId == request.auth.uid && evidence.enviadaEn == request.time && validInlinePhoto(evidence)
+        && daily.taskId == taskId && daily.evidenceId == data.evidenciaActualId && daily.createdAt == request.time;
+    }
+    function recurrenceTaskCreate(houseId,taskId) {
+      let data = request.resource.data;
+      let source = get(/databases/$(database)/documents/houses/$(houseId)/tasks/$(data.origenRecurrencia)).data;
+      let after = getAfter(/databases/$(database)/documents/houses/$(houseId)/tasks/$(data.origenRecurrencia)).data;
+      return repeatAllowed(houseId,source) && data.asignadoA == source.asignadoA
+        && after.recurrenteGenerada == true && after.siguienteTareaId == taskId
+        && repeatDateAllowed(houseId,source,data.fecha)
+        && data.serieId == source.get('serieId',data.origenRecurrencia)
+        && data.nombre == source.nombre && data.descripcion == source.descripcion && data.get('instrucciones','') == source.get('instrucciones','')
+        && data.categoria == source.categoria && data.prioridad == source.prioridad && data.frecuencia == source.frecuencia
+        && data.get('areaId','') == source.get('areaId','') && data.get('objeto','otro') == source.get('objeto','otro')
+        && data.get('duracionMinutos',15) == source.get('duracionMinutos',15)
+        && data.creadoPor == source.creadoPor && data.fechaCreacion == request.time && data.fechaActualizacion == request.time
+        && data.completada == false && data.estado == 'pendiente';
+    }
+
+    function validReminder(data) {
+      return data is map && data.keys().hasAll(['enabled','time','timeZone']) && data.keys().hasOnly(['enabled','time','timeZone'])
+        && data.enabled is bool && data.time is string && data.time.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+        && data.timeZone is string && data.timeZone.size() > 0 && data.timeZone.size() <= 80;
+    }
+    function validStarWallet(data) {
+      return data.keys().hasAll(['balance','earned','lastCredit','lastClaim']) && data.keys().hasOnly(['balance','earned','lastCredit','lastClaim','reserved','lastRequest','lastDecision'])
+        && data.balance is int && data.balance >= 0 && data.earned is int && data.get('reserved',0) is int && data.get('reserved',0) >= 0
+        && data.earned >= data.balance + data.get('reserved',0) && data.lastCredit is string && data.lastClaim is string
+        && data.get('lastRequest','') is string && data.get('lastDecision','') is string;
+    }
+    function creditWallet(houseId,uid,before,after) {
+      let credit = /databases/$(database)/documents/houses/$(houseId)/starCredits/$(after.lastCredit);
+      return after.balance == before.balance + 10 && after.earned == before.earned + 10 && after.lastClaim == before.lastClaim
+        && after.get('reserved',0) == before.get('reserved',0) && after.get('lastRequest','') == before.get('lastRequest','') && after.get('lastDecision','') == before.get('lastDecision','')
+        && !exists(credit) && existsAfter(credit) && getAfter(credit).data.uid == uid
+        && getAfter(/databases/$(database)/documents/houses/$(houseId)/teamScores/$(uid)).data.earned == after.earned;
+    }
+
+    function validSpaceType(data) {
+      return !('tipo' in data) || data.tipo in ['casa','oficina','farmacia','taller'];
+    }
+    function availableOnDate(houseId, data) {
+      return !exists(/databases/$(database)/documents/houses/$(houseId)/restDays/$(data.asignadoA + '_' + data.fecha));
+    }
+    function validTaskArea(houseId, data) {
+      return !('areaId' in data) || (data.areaId is string && (data.areaId == ''
+        || (exists(/databases/$(database)/documents/houses/$(houseId)/areas/$(data.areaId))
+          && get(/databases/$(database)/documents/houses/$(houseId)/areas/$(data.areaId)).data.activa == true)));
+    }
+    function validArea(data) {
+      return data.keys().hasAll(['nombre','activa','actualizadaEn'])
+        && data.keys().hasOnly(['nombre','activa','actualizadaEn','plano'])
+        && (!('inicioMinutos' in data) || data.inicioMinutos == null || (data.inicioMinutos is int && data.inicioMinutos >= 0 && data.inicioMinutos <= 1439))
+      && (!('icono' in data) || (data.icono is string && data.icono.size() <= 16))
+      && data.nombre is string && data.nombre.size() >= 2 && data.nombre.size() <= 60
+        && data.activa is bool && data.actualizadaEn == request.time && validRoomLayout(data);
+    }
+    function validCatalogReward(data) {
+      return data.keys().hasAll(['nombre','descripcion','costo','activa','actualizadaEn'])
+        && data.keys().hasOnly(['nombre','descripcion','costo','activa','actualizadaEn','requiereTurno'])
+        && data.nombre is string && data.nombre.size() >= 2 && data.nombre.size() <= 100
+        && data.descripcion is string && data.descripcion.size() > 0 && data.descripcion.size() <= 500
+        && data.costo is int && data.costo >= 1 && data.costo <= 1000000
+        && data.activa is bool && data.actualizadaEn == request.time && data.get('requiereTurno',true) is bool;
+    }
+    function taskFieldsValid(data) {
+      return validTaskClock(data) && data.keys().hasOnly([
+        'planId','planVersion','inicioMinutos','icono','nombre','descripcion','categoria','asignadoA','fecha','prioridad','frecuencia','areaId',
+        'completada','creadoPor','fechaCreacion','fechaActualizacion','completadaPor',
+        'fechaCompletada','recurrenteGenerada','origenRecurrencia','instrucciones','estado',
+        'iniciadaEn','evidenciaActualId','entregadaEn','aprobadaEn','revisadaPor','motivoRechazo','objeto','siguienteTareaId','completionDayKey','serieId','duracionMinutos'
+      ])
+      && data.nombre is string && data.nombre.size() >= 2 && data.nombre.size() <= 100
+      && data.descripcion is string && data.descripcion.size() <= 400
+      && data.categoria is string && data.asignadoA is string && data.asignadoA.size() > 0
+      && data.fecha is string && data.prioridad in ['Baja','Media','Alta']
+      && data.frecuencia in ['Una vez','Diariamente','Semanalmente','Mensualmente']
+      && data.completada is bool && data.creadoPor is string && validTaskObject(data) && validDuration(data)
+      && (!('estado' in data) || data.estado in ['pendiente','en_progreso','pendiente_revision','rechazada','completada','cancelada'])
+      && (!('instrucciones' in data) || (data.instrucciones is string && data.instrucciones.size() <= 1000));
+    }
+    function assignedTaskUpdate(houseId) {
+      return member(houseId)
+        && !('selectionRoundId' in resource.data)
+        && resource.data.asignadoA == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado','iniciadaEn'])
+        && request.resource.data.completada == false
+        && request.resource.data.estado == 'en_progreso'
+        && request.resource.data.iniciadaEn == request.time
+        && resource.data.completada == false
+        && resource.data.get('estado','pendiente') in ['pendiente','rechazada'] && dateOf(resource.data.fecha) <= localNow(houseId).date();
+    }
+    function ownerTaskUpdate(houseId,taskId) {
+      return admin(houseId) && (!('planId' in resource.data)||(request.resource.data.fecha==resource.data.fecha&&request.resource.data.frecuencia=='Una vez')) && noActiveChangeAfter(houseId,resource.data)
+        && (request.resource.data.asignadoA==resource.data.asignadoA||changeEligible(resource.data))
+        && !('selectionRoundId' in resource.data)
+        && ((request.resource.data.asignadoA == resource.data.asignadoA && request.resource.data.fecha == resource.data.fecha)
+          || availableOnDate(houseId, request.resource.data))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'nombre','descripcion','instrucciones','categoria','asignadoA','fecha','prioridad','frecuencia','fechaActualizacion','areaId','objeto','serieId','duracionMinutos','inicioMinutos','icono'
+        ])
+        && (request.resource.data.get('areaId','') == resource.data.get('areaId','')
+          || validTaskArea(houseId,request.resource.data))
+        && validTaskObject(request.resource.data) && validDuration(request.resource.data)
+        && (request.resource.data.get('inicioMinutos',null) == null || (request.resource.data.inicioMinutos is int && request.resource.data.inicioMinutos >= 0 && request.resource.data.inicioMinutos <= 1439))
+        && request.resource.data.get('icono','📌') is string && request.resource.data.get('icono','📌').size() <= 16
+        && request.resource.data.get('serieId',taskId) == resource.data.get('serieId',taskId)
+        && request.resource.data.nombre is string && request.resource.data.nombre.size() >= 2
+        && request.resource.data.nombre.size() <= 100
+        && request.resource.data.descripcion is string && request.resource.data.descripcion.size() <= 400
+        && request.resource.data.get('instrucciones','') is string && request.resource.data.get('instrucciones','').size() <= 1000
+        && request.resource.data.fechaActualizacion == request.time
+        && request.resource.data.asignadoA is string
+        && exists(/databases/$(database)/documents/houses/$(houseId)/members/$(request.resource.data.asignadoA))
+        && (resource.data.get('estado','pendiente') != 'pendiente_revision'
+          || request.resource.data.asignadoA == resource.data.asignadoA)
+        && request.resource.data.prioridad in ['Baja','Media','Alta']
+        && request.resource.data.frecuencia in ['Una vez','Diariamente','Semanalmente','Mensualmente'];
+    }
+    function validWebSubscription(s){return s is map&&s.keys().hasOnly(['endpoint','expirationTime','keys'])&&s.endpoint is string&&s.endpoint.size()<2048&&s.endpoint.matches('^https://(fcm[.]googleapis[.]com|updates[.]push[.]services[.]mozilla[.]com|web[.]push[.]apple[.]com|[a-zA-Z0-9.-]+[.]notify[.]windows[.]com)/.*$')&&(s.get('expirationTime',null)==null||s.expirationTime is int)&&s.keys is map&&s.keys.keys().hasOnly(['p256dh','auth'])&&s.keys.p256dh is string&&s.keys.p256dh.matches('^[A-Za-z0-9_-]{87}=?$')&&s.keys.auth is string&&s.keys.auth.matches('^[A-Za-z0-9_-]{22}=?=?$');}
+    function offerMatches(hid,o){let t=get(/databases/$(database)/documents/houses/$(hid)/tasks/$(o.taskId)).data;return changeEligible(t)&&noActiveChange(hid,t)&&!('planId' in t)&&!('blockedBy' in t)&&o.nombre==t.nombre&&o.fecha==t.fecha&&dateOf(o.fecha)>=localNow(hid).date()&&o.originalUid==t.asignadoA&&o.taskUpdatedAt==t.fechaActualizacion&&o.duracionMinutos==t.get('duracionMinutos',15)&&o.inicioMinutos==t.get('inicioMinutos',null);}
+    function applicationOpen(hid,a){let o=get(/databases/$(database)/documents/houses/$(hid)/taskOffers/$(a.offerId)).data;return o.status=='open'&&o.taskId==a.taskId&&o.originalUid!=request.auth.uid&&dateOf(o.fecha)>=localNow(hid).date();}
+    function applicationApproved(hid,a){let o=get(/databases/$(database)/documents/houses/$(hid)/taskOffers/$(a.offerId)).data;let oa=getAfter(/databases/$(database)/documents/houses/$(hid)/taskOffers/$(a.offerId)).data;let t=get(/databases/$(database)/documents/houses/$(hid)/tasks/$(a.taskId)).data;let ta=getAfter(/databases/$(database)/documents/houses/$(hid)/tasks/$(a.taskId)).data;return o.status=='open'&&oa.status=='closed'&&o.taskId==a.taskId&&changeEligible(t)&&noActiveChange(hid,t)&&t.asignadoA==o.originalUid&&t.fechaActualizacion==o.taskUpdatedAt&&ta.asignadoA==a.uid&&ta.fechaActualizacion==request.time&&exists(/databases/$(database)/documents/houses/$(hid)/members/$(a.uid));}
+    match /users/{uid} {
+      // Each device is private; only the authenticated account may register it.
+      match /webPushDevices/{id} {
+        allow read,delete:if isSelf(uid);
+        allow create,update:if isSelf(uid)&&id.matches('^[a-f0-9]{64}$')
+          && request.resource.data.keys().hasOnly(['subscription','houseId','enabled','updatedAt'])
+          && request.resource.data.enabled==true&&request.resource.data.updatedAt==request.time
+          && request.resource.data.houseId==get(/databases/$(database)/documents/users/$(uid)).data.casaId&&member(request.resource.data.houseId)
+          && validWebSubscription(request.resource.data.subscription);
+      }
+
+      match /profileImages/{imageId} {
+        allow get: if imageId == 'avatar' && (isSelf(uid) || (signedIn()
+          && get(/databases/$(database)/documents/users/$(uid)).data.casaId != ''
+          && member(get(/databases/$(database)/documents/users/$(uid)).data.casaId) && !restricted(get(/databases/$(database)/documents/users/$(uid)).data.casaId)
+          && exists(/databases/$(database)/documents/houses/$(get(/databases/$(database)/documents/users/$(uid)).data.casaId)/members/$(uid))));
+        allow create, update: if imageId == 'avatar' && isSelf(uid)
+          && request.resource.data.keys().hasOnly(['inlinePhoto','contentType','size','actualizadaEn'])
+          && validInlinePhoto(request.resource.data) && request.resource.data.actualizadaEn == request.time;
+        allow list, delete: if false;
+      }
+
+      allow create: if isSelf(uid)
+        && request.resource.data.keys().hasOnly(['nombre','correo','casaId','fechaCreacion','profilePhotoPath'])
+        && (!('profilePhotoPath' in request.resource.data) || request.resource.data.profilePhotoPath in ['users/' + uid + '/profile/avatar.jpg','firestore:users/' + uid + '/profileImages/avatar'])
+        && request.resource.data.casaId == '';
+      allow read: if isSelf(uid) || (signedIn() && resource.data.casaId != '' && member(resource.data.casaId) && !restricted(resource.data.casaId));
+      allow update: if (isSelf(uid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nombre','casaId','profilePhotoPath','avatarId','reminder'])
+          && request.resource.data.get('avatarId','') in ['','zorro','gato','oso','rana','robot','estrella','conejo','panda']
+          && request.resource.data.get('childMode',false) is bool
+          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['reminder']) || validReminder(request.resource.data.reminder))
+          && (!('profilePhotoPath' in request.resource.data) || request.resource.data.profilePhotoPath in ['users/' + uid + '/profile/avatar.jpg','firestore:users/' + uid + '/profileImages/avatar'])
+          && (request.resource.data.casaId == resource.data.casaId || (!resource.data.get('supervised',false) && (resource.data.casaId == '' || !restricted(resource.data.casaId))))
+          && (request.resource.data.casaId == resource.data.casaId
+            || (request.resource.data.casaId != '' && existsAfter(/databases/$(database)/documents/houses/$(request.resource.data.casaId)/members/$(uid))))
+        ) || (signedIn() && resource.data.casaId != '' && admin(resource.data.casaId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['casaId'])
+          && request.resource.data.casaId == ''
+          && uid != get(/databases/$(database)/documents/houses/$(resource.data.casaId)).data.propietarioId
+          && (owner(resource.data.casaId) || !(get(/databases/$(database)/documents/houses/$(resource.data.casaId)/members/$(uid)).data.rol in ['admin','administrador'])));
+      allow delete: if false;
+    }
+
+    match /houses/{houseId} {
+      // Nacimiento y consentimiento separados del perfil público. Solo backend escribe.
+      match /privateProfiles/{uid}{allow read: if member(houseId)&&(isSelf(uid)||admin(houseId));
+        // Nacimiento y presentación se guardan con sus campos derivados en un lote atómico.
+        allow create:if profileCanEdit(houseId,uid)&&profileAfterValid(houseId,uid,request.resource.data)&&request.resource.data.keys().hasOnly(['fechaNacimiento','modeOverride','updatedBy','updatedAt']);
+        allow update:if profileCanEdit(houseId,uid)&&profileAfterValid(houseId,uid,request.resource.data)&&request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fechaNacimiento','modeOverride','updatedBy','updatedAt']);allow delete:if false;}
+      match /profileCreationRequests/{id}{allow read,write: if false;}
+      allow create: if signedIn() && request.auth.token.get('supervised',false) == false
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('supervised',false) == false
+        && request.resource.data.propietarioId == request.auth.uid
+        && request.resource.data.keys().hasOnly(['nombre','codigo','propietarioId','fechaCreacion','tipo','dayOffsetMinutes','dayEndHour'])
+        && validSpaceType(request.resource.data)
+        && request.resource.data.get('dayOffsetMinutes',-360) is int && request.resource.data.get('dayOffsetMinutes',-360) >= -840 && request.resource.data.get('dayOffsetMinutes',-360) <= 840
+        && request.resource.data.get('dayEndHour',20) is int && request.resource.data.get('dayEndHour',20) >= 0 && request.resource.data.get('dayEndHour',20) <= 23;
+      allow read: if member(houseId);
+      allow update: if admin(houseId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nombre','tipo','dayOffsetMinutes','dayEndHour'])
+        && request.resource.data.nombre is string
+        && request.resource.data.nombre.size() >= 2 && request.resource.data.nombre.size() <= 70
+        && validSpaceType(request.resource.data);
+      allow delete: if owner(houseId);
+
+
+      // Rescates y bonos solo se modifican mediante funciones transaccionales.
+      match /rescues/{id}{allow read: if admin(houseId)||(member(houseId)&&resource.data.uid==request.auth.uid);allow write:if false;
+        match /evidence/{eid}{allow read: if admin(houseId)||(member(houseId)&&get(/databases/$(database)/documents/houses/$(houseId)/rescues/$(id)).data.uid==request.auth.uid);allow write:if false;}}
+      match /rescueOffers/{id}{allow read: if admin(houseId)||(member(houseId)&&resource.data.uid==request.auth.uid);allow write:if false;}
+      match /rescueBonuses/{uid}{allow get:if member(houseId)&&(isSelf(uid)||admin(houseId));allow list,write:if false;}
+      match /rescueCredits/{id}{allow read:if admin(houseId)||(member(houseId)&&resource.data.uid==request.auth.uid);allow write:if false;}
+      match /rescueDaily/{id}{allow read:if admin(houseId)||(member(houseId)&&resource.data.uid==request.auth.uid);allow write:if false;}
+      match /replacementJobs/{id}{allow read:if admin(houseId);allow write:if false;}
+      // Solo participantes y administración ven los cambios; las fotos no se comparten.
+      match /taskChanges/{id}{
+        allow get:if admin(houseId)||(member(houseId)&&(!exists(/databases/$(database)/documents/houses/$(houseId)/taskChanges/$(id))||request.auth.uid in resource.data.participants));
+        allow list:if admin(houseId)||changeParty(houseId,resource.data);
+        allow create:if changeCreate(houseId,id,request.resource.data);
+        allow update:if request.resource.data.status!=resource.data.status?(request.resource.data.status=='countered'?changeCounter(houseId,id,resource.data,request.resource.data):request.resource.data.status=='accepted'?changeAccepted(houseId,id,resource.data,request.resource.data):closeChange(houseId,resource.data,request.resource.data)):changeRead(houseId,resource.data,request.resource.data);
+        allow delete:if false;
+      }
+      match /teamScores/{uid} {
+        allow read: if member(houseId) && (!restricted(houseId) || isSelf(uid));
+        allow create, update: if member(houseId) && (isSelf(uid) || admin(houseId))
+          && exists(/databases/$(database)/documents/houses/$(houseId)/members/$(uid))
+          && request.resource.data.keys().hasOnly(['earned','completedTasks','updatedAt'])
+          && request.resource.data.earned is int && request.resource.data.earned >= 0
+          && request.resource.data.completedTasks is int && request.resource.data.completedTasks * 10 == request.resource.data.earned - (exists(/databases/$(database)/documents/houses/$(houseId)/rescueBonuses/$(uid)) ? get(/databases/$(database)/documents/houses/$(houseId)/rescueBonuses/$(uid)).data.earned : 0)
+          && request.resource.data.updatedAt == request.time
+          && (existsAfter(/databases/$(database)/documents/houses/$(houseId)/starWallets/$(uid)) ? request.resource.data.earned == getAfter(/databases/$(database)/documents/houses/$(houseId)/starWallets/$(uid)).data.earned : request.resource.data.earned == 0);
+        allow delete: if false;
+      }
+      match /dailySubmissions/{id} {
+        allow get: if member(houseId);
+        allow list: if admin(houseId) || (member(houseId) && resource.data.uid == request.auth.uid);
+        allow create: if member(houseId) && request.resource.data.keys().hasOnly(['uid','taskId','evidenceId','serieId','dayKey','createdAt'])
+          && request.resource.data.uid == request.auth.uid && request.resource.data.createdAt == request.time
+          && isToday(houseId,request.resource.data.dayKey)
+          && id == request.resource.data.serieId + '_' + request.resource.data.dayKey
+          && get(/databases/$(database)/documents/houses/$(houseId)/tasks/$(request.resource.data.taskId)).data.asignadoA == request.auth.uid
+          && request.resource.data.serieId == get(/databases/$(database)/documents/houses/$(houseId)/tasks/$(request.resource.data.taskId)).data.get('serieId',request.resource.data.taskId)
+          && getAfter(/databases/$(database)/documents/houses/$(houseId)/tasks/$(request.resource.data.taskId)).data.evidenciaActualId == request.resource.data.evidenceId
+          && getAfter(/databases/$(database)/documents/houses/$(houseId)/tasks/$(request.resource.data.taskId)).data.completada == true
+          && getAfter(/databases/$(database)/documents/houses/$(houseId)/tasks/$(request.resource.data.taskId)).data.completionDayKey == request.resource.data.dayKey;
+        allow update, delete: if false;
+      }
+      match /rewardRequests/{id} {
+        allow get: if admin(houseId) || (member(houseId) && (!exists(/databases/$(database)/documents/houses/$(houseId)/rewardRequests/$(id)) || resource.data.uid == request.auth.uid));
+        allow list: if admin(houseId) || (member(houseId) && resource.data.uid == request.auth.uid);
+        allow create: if requestCreate(houseId,id,request.resource.data);
+        allow update: if requestDecision(houseId,id,resource.data,request.resource.data)
+          || (member(houseId) && resource.data.uid == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seenByUser']) && request.resource.data.seenByUser == true);
+        allow delete: if false;
+      }
+      match /rewardQueues/{id} {
+        allow read: if member(houseId);
+        allow create: if queueRequest(houseId,id,{'nextTicket':0,'nextDecision':0,'lastScheduledDate':'1970-01-01','lastRequest':'','lastDecision':''},request.resource.data);
+        allow update: if queueRequest(houseId,id,resource.data,request.resource.data) || queueDecision(houseId,id,resource.data,request.resource.data);
+        allow delete: if false;
+      }
+      match /rewardIntents/{id} {
+        allow get: if member(houseId);
+        allow list: if admin(houseId);
+        allow create: if validIntent(houseId,id,request.resource.data);
+        allow update: if validIntent(houseId,id,request.resource.data) && canRequestAgain(houseId,resource.data.requestId);
+        allow delete: if false;
+      }
+      match /rewardCalendar/{id} {
+        allow read: if member(houseId) && (!restricted(houseId) || resource.data.uid == request.auth.uid);
+        allow create: if admin(houseId) && request.resource.data.keys().hasOnly(['uid','rewardId','requestId','nombre','date','createdAt'])
+          && id == request.resource.data.rewardId + '_' + request.resource.data.date && request.resource.data.createdAt == request.time
+          && getAfter(/databases/$(database)/documents/houses/$(houseId)/rewardRequests/$(request.resource.data.requestId)).data.status == 'aprobada'
+          && getAfter(/databases/$(database)/documents/houses/$(houseId)/rewardRequests/$(request.resource.data.requestId)).data.calendarDate == request.resource.data.date
+          && getAfter(/databases/$(database)/documents/houses/$(houseId)/rewardRequests/$(request.resource.data.requestId)).data.uid == request.resource.data.uid
+          && getAfter(/databases/$(database)/documents/houses/$(houseId)/rewardRequests/$(request.resource.data.requestId)).data.rewardId == request.resource.data.rewardId
+          && getAfter(/databases/$(database)/documents/houses/$(houseId)/rewardRequests/$(request.resource.data.requestId)).data.nombre == request.resource.data.nombre
+          && getAfter(/databases/$(database)/documents/houses/$(houseId)/rewardRequests/$(request.resource.data.requestId)).data.decidedAt == request.time;
+        allow update, delete: if false;
+      }
+
+      match /starCredits/{taskId} {
+        allow get: if member(houseId) && get(/databases/$(database)/documents/houses/$(houseId)/tasks/$(taskId)).data.asignadoA == request.auth.uid;
+        allow list: if admin(houseId) || (member(houseId) && resource.data.uid == request.auth.uid);
+        allow create: if member(houseId) && request.resource.data.keys().hasOnly(['uid','amount','createdAt'])
+          && request.resource.data.uid == request.auth.uid && request.resource.data.amount == 10 && request.resource.data.createdAt == request.time
+          && get(/databases/$(database)/documents/houses/$(houseId)/tasks/$(taskId)).data.asignadoA == request.auth.uid
+          && getAfter(/databases/$(database)/documents/houses/$(houseId)/tasks/$(taskId)).data.completada == true
+          && getAfter(/databases/$(database)/documents/houses/$(houseId)/tasks/$(taskId)).data.get('completadaPor',request.auth.uid) == request.auth.uid
+          && dateOf(getAfter(/databases/$(database)/documents/houses/$(houseId)/tasks/$(taskId)).data.fecha) <= localNow(houseId).date()
+          && getAfter(/databases/$(database)/documents/houses/$(houseId)/starWallets/$(request.auth.uid)).data.lastCredit == taskId;
+        allow update, delete: if false;
+      }
+      match /starWallets/{uid} {
+        allow read: if member(houseId) && (isSelf(uid) || admin(houseId));
+        allow create: if member(houseId) && isSelf(uid) && validStarWallet(request.resource.data)
+          && creditWallet(houseId,uid,{'balance':0,'earned':0,'lastClaim':''},request.resource.data);
+        allow update: if member(houseId) && validStarWallet(request.resource.data)
+          && ((isSelf(uid) && (creditWallet(houseId,uid,resource.data,request.resource.data) || reserveWallet(houseId,uid,resource.data,request.resource.data)))
+            || decideWallet(houseId,uid,resource.data,request.resource.data));
+        allow delete: if false;
+        match /claims/{id} { allow read: if member(houseId) && (isSelf(uid) || admin(houseId)); allow write: if false; }
+      }
+
+      match /areas/{areaId} {
+        allow read: if member(houseId);
+        allow create: if signedIn()
+          && (getAfter(/databases/$(database)/documents/houses/$(houseId)).data.propietarioId == request.auth.uid || admin(houseId))
+          && validArea(request.resource.data);
+        allow update: if admin(houseId) && validArea(request.resource.data);
+        allow delete: if false;
+      }
+      match /meritSettings/{id} { allow read: if member(houseId); allow write: if false; }
+      match /rewards/{id} { allow read: if member(houseId); allow write: if false; }
+      match /rewardOffers/{id} { allow read: if member(houseId); allow write: if false; }
+      match /restDays/{id} { allow read: if member(houseId); allow write: if false; }
+      match /redemptions/{id} { allow read: if member(houseId) && (admin(houseId) || resource.data.uid == request.auth.uid); allow write: if false; }
+      match /benefits/{id} { allow read: if member(houseId) && (admin(houseId) || resource.data.uid == request.auth.uid); allow write: if false; }
+      match /merits/{uid} { allow read: if member(houseId) && (isSelf(uid) || admin(houseId)); allow write: if false; }
+      match /meritEvents/{id} { allow read: if member(houseId) && (admin(houseId) || resource.data.uid == request.auth.uid); allow write: if false; }
+      match /weeks/{weekId} {
+        allow read: if member(houseId); allow write: if false;
+        match /participants/{uid} { allow read: if member(houseId); allow write: if false; }
+      }
+      match /selectionRounds/{id} { allow read: if member(houseId); allow write: if false; }
+      match /rewardCatalog/{rewardId} {
+        allow read: if member(houseId);
+        allow create, update: if admin(houseId) && validCatalogReward(request.resource.data);
+        allow delete: if false;
+      }
+
+      match /members/{uid} {
+        // Horarios privados para el menor; los adultos del equipo pueden consultar disponibilidad.
+        match /scheduleBlocks/{blockId} {
+          allow read: if member(houseId) && (!restricted(houseId) || isSelf(uid));
+          allow create, update: if member(houseId) && (isSelf(uid) || admin(houseId))
+            && request.resource.data.keys().hasOnly(['dia','inicioMinutos','finMinutos','tipo','etiqueta','updatedAt'])
+            && request.resource.data.dia is int && request.resource.data.dia >= 0 && request.resource.data.dia <= 6
+            && request.resource.data.inicioMinutos is int && request.resource.data.finMinutos is int
+            && request.resource.data.inicioMinutos >= 0 && request.resource.data.finMinutos <= 1440
+            && request.resource.data.inicioMinutos < request.resource.data.finMinutos
+            && request.resource.data.tipo in ['escuela','trabajo','libre','descanso','otro']
+            && request.resource.data.etiqueta is string && request.resource.data.etiqueta.size() <= 60
+            && request.resource.data.updatedAt == request.time;
+          allow delete: if member(houseId) && (isSelf(uid) || admin(houseId));
+        }
+        allow read: if member(houseId) && (!restricted(houseId) || isSelf(uid));
+        allow create: if isSelf(uid)
+          && get(/databases/$(database)/documents/users/$(uid)).data.casaId == ''
+          && getAfter(/databases/$(database)/documents/users/$(uid)).data.casaId == houseId
+          && ((getAfter(/databases/$(database)/documents/houses/$(houseId)).data.propietarioId == uid
+               && request.resource.data.rol == 'propietario')
+            || (request.resource.data.rol == 'integrante'
+               && request.resource.data.codigoInvitacion is string
+               && get(/databases/$(database)/documents/inviteCodes/$(request.resource.data.codigoInvitacion)).data.houseId == houseId));
+        allow update: if request.resource.data.diff(resource.data).affectedKeys().hasAny(['restricted','ageMode']) ? derivedProfileUpdate(houseId,uid) : !request.resource.data.diff(resource.data).affectedKeys().hasAny(['restricted','supervised','guardianUid','ageMode']) && (!('avatar' in request.resource.data) || avatarValid(request.resource.data.avatar)) && validHours(request.resource.data) && request.resource.data.get('avatarId','') in ['','zorro','gato','oso','rana','robot','estrella','conejo','panda']
+          && ((owner(houseId) && (uid == get(/databases/$(database)/documents/houses/$(houseId)).data.propietarioId ? request.resource.data.rol == 'propietario' : request.resource.data.rol in ['integrante','admin','administrador'] && (!resource.data.get('restricted',false) || request.resource.data.rol == 'integrante')))
+            || (admin(houseId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['funcion','minutosSemana','finJornada','fotoPath','avatarId','avatar']))
+            || (isSelf(uid) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(restricted(houseId)?['fotoPath','avatarId','avatar']:['fotoPath','avatarId','avatar','minutosSemana','finJornada'])))
+          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['fotoPath']) || request.resource.data.fotoPath in ['users/' + uid + '/profile/avatar.jpg','firestore:users/' + uid + '/profileImages/avatar']);
+        allow delete: if admin(houseId) && uid != get(/databases/$(database)/documents/houses/$(houseId)).data.propietarioId
+          && uid != request.auth.uid && (owner(houseId) || !(resource.data.rol in ['admin','administrador']));
+      }
+
+
+      match /services/{id}{
+        allow read:if admin(houseId);
+        allow create:if admin(houseId)&&validService(request.resource.data)&&request.resource.data.createdBy==request.auth.uid&&request.resource.data.createdAt==request.time&&request.resource.data.updatedAt==request.time;
+        allow update:if admin(houseId)&&validService(request.resource.data)&&request.resource.data.createdAt==resource.data.createdAt&&request.resource.data.createdBy==resource.data.createdBy&&request.resource.data.updatedAt==request.time;
+        allow delete:if false;
+      }
+      match /servicePayments/{id}{allow read:if admin(houseId);allow create:if paidService(houseId,id,request.resource.data);allow update,delete:if false;}
+      match /needs/{id}{
+        allow read:if member(houseId);
+        allow create:if member(houseId)&&validNeed(request.resource.data)&&request.resource.data.createdBy==request.auth.uid&&request.resource.data.createdName==get(/databases/$(database)/documents/houses/$(houseId)/members/$(request.auth.uid)).data.nombre&&request.resource.data.createdAt==request.time&&request.resource.data.updatedAt==request.time&&request.resource.data.status=='pending'&&request.resource.data.fulfilledBy==null&&request.resource.data.fulfilledAt==null;
+        allow update:if needEdit(houseId,resource.data,request.resource.data);
+        allow delete:if false;
+      }
+      match /planOccurrences/{id}{
+        allow get:if admin(houseId)||missingPlannedTask(houseId,id)||(member(houseId)&&resource.data.uid==request.auth.uid);
+        allow list:if admin(houseId);
+        allow create:if member(houseId)&&request.resource.data.keys().hasOnly(['planId','date','taskId','uid','createdAt'])&&id=='plan_'+request.resource.data.planId+'_'+request.resource.data.date&&request.resource.data.taskId==id&&isToday(houseId,request.resource.data.date)&&request.resource.data.createdAt==request.time&&getAfter(/databases/$(database)/documents/houses/$(houseId)/tasks/$(id)).data.planId==request.resource.data.planId&&getAfter(/databases/$(database)/documents/houses/$(houseId)/tasks/$(id)).data.asignadoA==request.resource.data.uid&&getAfter(/databases/$(database)/documents/houses/$(houseId)/tasks/$(id)).data.fechaCreacion==request.time;
+        allow update,delete:if false;
+      }
+      match /activityPlans/{id}{
+        allow get:if admin(houseId)||(member(houseId)&&resource.data.asignadoA==request.auth.uid);
+        allow list:if admin(houseId)||(member(houseId)&&resource.data.asignadoA==request.auth.uid);
+        allow create:if admin(houseId)&&validActivityPlan(houseId,id,request.resource.data)&&request.resource.data.createdBy==request.auth.uid&&request.resource.data.createdAt==request.time&&request.resource.data.updatedAt==request.time&&request.resource.data.version==1;
+        allow update:if admin(houseId)&&validActivityPlan(houseId,id,request.resource.data)&&request.resource.data.createdBy==resource.data.createdBy&&request.resource.data.createdAt==resource.data.createdAt&&request.resource.data.updatedAt==request.time&&request.resource.data.version==resource.data.version+1;
+        allow delete:if false;
+      }
+
+      // Offers expose only the activity summary; assignment remains admin-controlled.
+      match /taskOffers/{id} {
+        allow read: if member(houseId);
+        allow create: if admin(houseId)
+          && request.resource.data.keys().hasOnly(['taskId','nombre','fecha','duracionMinutos','inicioMinutos','originalUid','taskUpdatedAt','status','createdBy','createdAt'])
+          && request.resource.data.status=='open' && request.resource.data.createdBy==request.auth.uid && request.resource.data.createdAt==request.time
+          && request.resource.data.taskId is string && request.resource.data.taskId.matches('^[A-Za-z0-9_-]{1,100}$')
+          && offerMatches(houseId,request.resource.data);
+        allow update: if admin(houseId)&&resource.data.status=='open'&&request.resource.data.status=='closed'&&request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
+        allow delete:if false;
+      }
+      match /taskApplications/{id} {
+        allow read:if admin(houseId)||(member(houseId)&&resource.data.uid==request.auth.uid);
+        allow create:if member(houseId)&&request.resource.data.keys().hasOnly(['offerId','taskId','uid','status','createdAt','decidedBy','decidedAt'])
+          && request.resource.data.uid==request.auth.uid && id==request.resource.data.offerId+'_'+request.auth.uid
+          && request.resource.data.status=='pending'&&request.resource.data.createdAt==request.time&&request.resource.data.decidedBy==null&&request.resource.data.decidedAt==null
+          && applicationOpen(houseId,request.resource.data);
+        allow update:if admin(houseId)&&resource.data.status=='pending'&&request.resource.data.status in ['approved','rejected']
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','decidedBy','decidedAt'])&&request.resource.data.decidedBy==request.auth.uid&&request.resource.data.decidedAt==request.time
+          && (request.resource.data.status=='rejected'||applicationApproved(houseId,resource.data));
+        allow delete:if false;
+      }
+      match /tasks/{taskId} {
+        allow list:if admin(houseId)||(member(houseId)&&resource.data.asignadoA==request.auth.uid);
+        allow get:if admin(houseId)||(!exists(/databases/$(database)/documents/houses/$(houseId)/tasks/$(taskId))&&missingPlannedTask(houseId,taskId))||(member(houseId)&&resource.data.asignadoA==request.auth.uid)||(resource.data.get('changeRequestId','')!=''&&taskChangeGet(houseId,taskId));
+        allow create: if taskFieldsValid(request.resource.data)
+          && exists(/databases/$(database)/documents/houses/$(houseId)/members/$(request.resource.data.asignadoA))
+          && request.resource.data.fechaCreacion == request.time && request.resource.data.fechaActualizacion == request.time
+          && request.resource.data.completada == false && request.resource.data.get('estado','pendiente') == 'pendiente'
+          && ('planId' in request.resource.data ? plannedTask(houseId,taskId,request.resource.data) : 'origenRecurrencia' in request.resource.data ? recurrenceTaskCreate(houseId,taskId)
+            : (admin(houseId) && request.resource.data.creadoPor == request.auth.uid
+              && request.resource.data.get('serieId',taskId) == taskId
+              && availableOnDate(houseId,request.resource.data) && validTaskArea(houseId,request.resource.data)));
+        allow update: if request.resource.data.diff(resource.data).affectedKeys().hasAny(['completada','completionDayKey','evidenciaActualId']) ? inlineTaskCompletion(houseId,taskId)
+          : (request.resource.data.diff(resource.data).affectedKeys().hasAny(['changeRequestId'])?taskChangeLink(houseId,taskId):request.resource.data.diff(resource.data).affectedKeys().hasAny(['asignadoA'])?((resource.data.get('changeRequestId','')!=''&&taskChangeAssignment(houseId,taskId))||ownerTaskUpdate(houseId,taskId)):(request.resource.data.diff(resource.data).affectedKeys().hasAny(['recurrenteGenerada','siguienteTareaId']) ? repeatSourceUpdate(houseId,taskId) : ownerTaskUpdate(houseId,taskId) || assignedTaskUpdate(houseId)));
+        allow delete: if admin(houseId) && !('planId' in resource.data) && !('evidenciaActualId' in resource.data) && !('selectionRoundId' in resource.data);
+
+        match /evidence/{evidenceId} {
+          allow get, list: if admin(houseId) || (member(houseId)
+            && get(/databases/$(database)/documents/houses/$(houseId)/tasks/$(taskId)).data.asignadoA == request.auth.uid);
+          // La entrega normal es atómica; las fotografías de rescate las gestiona el backend.
+          allow create: if member(houseId) && validInlinePhoto(request.resource.data)
+            && request.resource.data.keys().hasOnly(['tareaId','usuarioId','inlinePhoto','contentType','size','estado','enviadaEn','revisadaPor','revisadaEn','motivoRechazo'])
+            && request.resource.data.tareaId == taskId && request.resource.data.usuarioId == request.auth.uid
+            && request.resource.data.estado == 'completada' && request.resource.data.enviadaEn == request.time
+            && request.resource.data.revisadaPor == null && request.resource.data.revisadaEn == null && request.resource.data.motivoRechazo == null
+            && get(/databases/$(database)/documents/houses/$(houseId)/tasks/$(taskId)).data.asignadoA == request.auth.uid
+            && get(/databases/$(database)/documents/houses/$(houseId)/tasks/$(taskId)).data.completada == false
+            && getAfter(/databases/$(database)/documents/houses/$(houseId)/tasks/$(taskId)).data.evidenciaActualId == evidenceId
+            && getAfter(/databases/$(database)/documents/houses/$(houseId)/tasks/$(taskId)).data.completada == true;
+          allow update, delete: if false;
+        }
+      }
+
+      match /notifications/{notificationId} {
+        allow get, list: if admin(houseId) || (member(houseId) && resource.data.destinatarioId == request.auth.uid);
+        allow create: if signedIn()
+          && request.resource.data.keys().hasOnly(['destinatarioId','tipo','titulo','mensaje','tareaId','tareaNombre','completadaPor','creadaEn','leida'])
+          && request.resource.data.destinatarioId is string
+          && request.resource.data.titulo is string && request.resource.data.mensaje is string
+          && request.resource.data.creadaEn is timestamp && request.resource.data.leida == false
+          && existsAfter(/databases/$(database)/documents/houses/$(houseId)/tasks/$(request.resource.data.tareaId))
+          && ((admin(houseId) && request.resource.data.tipo == 'tarea_asignada'
+                && exists(/databases/$(database)/documents/houses/$(houseId)/members/$(request.resource.data.destinatarioId))
+                && getAfter(/databases/$(database)/documents/houses/$(houseId)/tasks/$(request.resource.data.tareaId)).data.asignadoA == request.resource.data.destinatarioId)
+            || (member(houseId) && request.resource.data.tipo == 'tarea_completada'
+                && request.resource.data.destinatarioId == get(/databases/$(database)/documents/houses/$(houseId)).data.propietarioId
+                && request.resource.data.completadaPor == request.auth.uid
+                && getAfter(/databases/$(database)/documents/houses/$(houseId)/tasks/$(request.resource.data.tareaId)).data.asignadoA == request.auth.uid
+                && getAfter(/databases/$(database)/documents/houses/$(houseId)/tasks/$(request.resource.data.tareaId)).data.completada == true
+                && getAfter(/databases/$(database)/documents/houses/$(houseId)/tasks/$(request.resource.data.tareaId)).data.completadaPor == request.auth.uid));
+        allow update: if member(houseId)
+          && resource.data.destinatarioId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['leida'])
+          && request.resource.data.leida == true;
+        allow delete: if false;
+      }
+    }
+
+    match /inviteCodes/{code} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['houseId','creadoPor'])
+        && request.resource.data.creadoPor == request.auth.uid
+        && getAfter(/databases/$(database)/documents/houses/$(request.resource.data.houseId)).data.propietarioId == request.auth.uid;
+      allow update, delete: if signedIn() && resource.data.creadoPor == request.auth.uid;
+    }
+  }
+}
+
+

@@ -1,0 +1,14 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node team-engine.mjs && node team-ui-dom.mjs && node team-app-dom.mjs && node family-unit.mjs && node navigation-dom.mjs && node task-changes-dom.mjs"
+  },
+  "devDependencies": {
+    "firebase": "11.10.0",
+    "@firebase/rules-unit-testing": "4.0.1",
+    "linkedom": "0.18.12",
+    "sharp": "0.35.5",
+    "@napi-rs/canvas": "0.1.100"
+  }
+}

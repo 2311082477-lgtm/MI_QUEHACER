@@ -1,0 +1,6 @@
+{
+  "project": "casaclean10",
+  "serviceAccount": "mq-push-sender@casaclean10.iam.gserviceaccount.com",
+  "identityProvider": "projects/729713514543/locations/global/workloadIdentityPools/github-mq-push/providers/github-actions",
+  "publicKey": "BPo5Zoudti1VU2AsH8m4KcApDEDnaD-JO3W5qyuhJ1AAsMjkgi5py_MAG4fGkOFiq4Sw68MwZglPzbbvVKerOF0"
+}

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#3478C9">
+  <meta name="description" content="Organiza tu hogar. Comparte las responsabilidades.">
+  <title>Mi Quehacer</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/png" href="assets/icons/mi-quehacer-192.png">
+  <link rel="stylesheet" href="css/estilos.css?v=43">
+  <link rel="stylesheet" href="css/plan.css?v=43">
+  <link rel="stylesheet" href="css/team.css?v=43">
+  <link rel="stylesheet" href="css/spaces.css?v=43">
+  <link rel="stylesheet" href="css/rewards.css?v=43">
+<link rel="stylesheet" href="css/family.css?v=43">
+<link rel="stylesheet" href="css/navigation.css?v=43"></head>
+<body>
+  <div id="app" aria-live="polite">
+    <div class="splash"><img src="assets/icons/mi-quehacer-192.png" alt=""><p>Mi Quehacer</p><span class="tagline">Organiza tu hogar. Comparte las responsabilidades.</span><span>Cargando tu hogar…</span><p><a href="/offline.html">Mi lista sin conexión</a> · <a href="/ayuda/">Ayuda</a></p></div>
+  </div>
+  <div id="toasts" class="toasts" aria-live="assertive"></div>
+  <script>
+    function showStartupError(message) {
+      const splash = document.querySelector(".splash");
+      if (!splash) return;
+      let note = splash.querySelector("[data-startup-error]");
+      if (!note) { note = document.createElement("p"); note.className = "muted"; note.dataset.startupError = "true"; splash.append(note); }
+      note.textContent = `No se pudo iniciar: ${message || "error de carga de JavaScript"}`;
+    }
+    window.addEventListener("error", event => showStartupError(`${event.message} (${event.filename || "archivo desconocido"}:${event.lineno || 0}:${event.colno || 0})`));
+    window.addEventListener("unhandledrejection", event => showStartupError(event.reason?.message || event.reason));
+    window.setTimeout(() => {
+      const splash = document.querySelector(".splash");
+      if (!splash) return;
+      const note = document.createElement("p");
+      note.className = "muted";
+      note.dataset.startupError = "true";
+      note.textContent = "La aplicación tardó en iniciar. Revisa tu conexión y vuelve a cargar la página.";
+      const retry = document.createElement("button");
+      retry.className = "btn secondary";
+      retry.textContent = "Volver a cargar";
+      retry.onclick = () => location.reload();
+      splash.append(note, retry);
+    }, 12000);
+  </script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      let versionReloading = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!versionReloading) { versionReloading = true; location.reload(); }
+      });
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(reg => reg.update()).catch(console.warn);
+    }
+  </script>
+  <script type="module" src="js/app.js?v=43"></script>
+</body>
+</html>
+
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,55 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() { return request.auth != null; }
+    function isOwner(houseId) {
+      return signedIn()
+        && firestore.get(/databases/(default)/documents/houses/$(houseId)).data.propietarioId == request.auth.uid;
+    }
+    function isAdmin(houseId){return isOwner(houseId)||(signedIn()&&firestore.get(/databases/(default)/documents/houses/$(houseId)/members/$(request.auth.uid)).data.rol in ['admin','administrador']);}
+    function isAssigned(houseId, taskId) {
+      return signedIn()
+        && firestore.exists(/databases/(default)/documents/houses/$(houseId)/members/$(request.auth.uid))
+        && firestore.get(/databases/(default)/documents/houses/$(houseId)/tasks/$(taskId)).data.asignadoA == request.auth.uid;
+    }
+    function taskMayReceiveEvidence(houseId, taskId) {
+      let task = firestore.get(/databases/(default)/documents/houses/$(houseId)/tasks/$(taskId)).data;
+      return task.completada == false
+        && task.get('estado', 'pendiente') in ['pendiente','en_progreso','rechazada'];
+    }
+
+    function sameHouse(uid) {
+      let viewer = firestore.get(/databases/(default)/documents/users/$(request.auth.uid));
+      let target = firestore.get(/databases/(default)/documents/users/$(uid));
+      return signedIn() && viewer.data.casaId is string && viewer.data.casaId != ''
+        && viewer.data.casaId == target.data.casaId && !firestore.get(/databases/(default)/documents/houses/$(viewer.data.casaId)/members/$(request.auth.uid)).data.get('restricted',false)
+        && firestore.exists(/databases/(default)/documents/houses/$(viewer.data.casaId)/members/$(request.auth.uid))
+        && firestore.exists(/databases/(default)/documents/houses/$(viewer.data.casaId)/members/$(uid));
+    }
+
+    match /houses/{houseId}/tasks/{taskId}/evidence/{fileName} {
+      // Evidencias de menores: únicamente el menor asignado y administración.
+      allow read: if isAdmin(houseId) || isAssigned(houseId, taskId);
+      allow create: if isAssigned(houseId, taskId) && taskMayReceiveEvidence(houseId, taskId)
+        && fileName.matches('^[A-Za-z0-9_-]{20,80}\\.jpg$')
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType == 'image/jpeg'
+        && request.resource.metadata.uploaderUid == request.auth.uid
+        && request.resource.metadata.houseId == houseId
+        && request.resource.metadata.taskId == taskId
+        && fileName == request.resource.metadata.evidenceId + '.jpg';
+      // El historial se conserva: no se sobrescribe ni elimina evidencia.
+      allow update, delete: if false;
+    }
+
+    match /users/{uid}/profile/avatar.jpg {
+      allow read: if signedIn() && (request.auth.uid == uid || sameHouse(uid));
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.size > 0 && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType == 'image/jpeg'
+        && request.resource.metadata.uploaderUid == request.auth.uid;
+      allow delete: if signedIn() && request.auth.uid == uid;
+    }
+  }
+}

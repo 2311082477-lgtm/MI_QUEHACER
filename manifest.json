@@ -1,0 +1,32 @@
+{
+  "name": "Mi Quehacer",
+  "short_name": "Mi Quehacer",
+  "lang": "es-MX",
+  "description": "Organiza los quehaceres de tu hogar y comparte las responsabilidades.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#EAF3FF",
+  "theme_color": "#3478C9",
+  "icons": [
+    {
+      "src": "assets/icons/mi-quehacer-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "assets/icons/mi-quehacer-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "assets/icons/mi-quehacer-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

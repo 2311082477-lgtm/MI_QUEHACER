@@ -1,0 +1,48 @@
+import {escape} from './spaces.js?v=29';
+const challenges=[['productive','Semana productiva','Completa cinco tareas.',100],['medium','Manos a la obra','Completa tres tareas de prioridad media.',70],['ontime','Todo al día','Completa a tiempo todas tus tareas con vencimiento semanal. Se concede al cerrar la semana.',150],['consistent','Constancia','Completa tareas en cinco días distintos.',120],['team','Trabajo en equipo','Todos los integrantes completan al menos una tarea.',80]];
+export const isParticipationView=view=>['Retos','Clasificación','Elegir tareas'].includes(view);
+let cleanup=()=>{};
+export function stopParticipation(){cleanup();cleanup=()=>{};}
+function currentWeek(){const day=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Mexico_City',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());const d=new Date(`${day}T18:00:00Z`);d.setUTCDate(d.getUTCDate()-(d.getUTCDay()+6)%7);return d.toISOString().slice(0,10);}
+export function mountParticipation(root,ctx,view){
+  stopParticipation();const {sdk,db,houseId,uid,owner,call,toast}=ctx,base=`houses/${houseId}`,unsubs=[];
+  let closed=false,rows=[],settings=null,rounds=[],week=currentWeek(),stopWeek=()=>{};
+  cleanup=()=>{closed=true;unsubs.forEach(fn=>fn());stopWeek();};
+  root.innerHTML=`<div class="page-heading"><div><h1>${escape(view)}</h1><p>${view==='Elegir tareas'?'Una tarea por turno, con límites de carga y orden por participación.':'Tu participación semanal en el espacio.'}</p></div></div><p class="reward-error" role="status" hidden></p><div class="participation-tools"></div><section class="participation-content"></section>`;
+  const fail=e=>{if(closed)return;const box=root.querySelector('.reward-error');box.hidden=false;box.textContent=e.message||'No se pudo conectar. Comprueba las funciones y reglas publicadas.';};
+  async function act(button,name,data){button.disabled=true;try{if(!navigator.onLine)throw new Error('Necesitas conexión.');await call(name,{houseId,...data});toast('Cambio confirmado.','success');return true;}catch(e){fail(e);return false;}finally{if(button.isConnected)button.disabled=false;}}
+  function listen(path,fn,single=false){unsubs.push(sdk.onSnapshot(single?sdk.doc(db,path):sdk.collection(db,path),snap=>{if(!closed)fn(single?(snap.exists()?snap.data():null):snap.docs.map(d=>({id:d.id,...d.data()})));},fail));}
+  const content=root.querySelector('.participation-content');
+  if(view!=='Elegir tareas'){
+    root.querySelector('.participation-tools').innerHTML=`<div class="field"><label>Semana (lunes)<input type="date" value="${week}" data-week></label></div><button class="btn secondary" data-refresh>Actualizar progreso</button><p class="muted">Semana de lunes a domingo · hora de Ciudad de México. Los premios de retos no cambian la clasificación.</p>`;
+    const subscribe=()=>{stopWeek();stopWeek=sdk.onSnapshot(sdk.collection(db,`${base}/weeks/${week}/participants`),snap=>{if(!closed){rows=snap.docs.map(d=>d.data());render();}},fail);};
+    root.querySelector('[data-week]').onchange=e=>{const value=e.target.value,d=new Date(`${value}T18:00:00Z`);if(!value||d.getUTCDay()!==1){fail(new Error('Selecciona un lunes.'));return;}week=value;subscribe();};
+    root.querySelector('[data-refresh]').onclick=e=>act(e.currentTarget,'refreshParticipation',{});
+    listen(`${base}/meritSettings/main`,value=>{settings=value;render();},true);subscribe();
+    if(ctx.serverReady!==false)call('refreshParticipation',{houseId}).catch(fail);
+    else fail(new Error('Puntos, retos y turnos pendientes de activar: falta publicar las funciones después de habilitar Blaze.'));
+  }else{
+    if(owner){root.querySelector('.participation-tools').innerHTML='<button class="btn primary" data-prepare>Preparar selección semanal</button><div class="selection-preparation"></div>';
+      root.querySelector('[data-prepare]').onclick=()=>{
+        const tasks=ctx.tasks().filter(t=>!t.completada&&!t.evidenciaActualId&&!t.selectionRoundId&&['pendiente','rechazada'].includes(t.estado||'pendiente'));
+        const panel=root.querySelector('.selection-preparation');panel.innerHTML=`<form class="card"><h2>Preparar tareas</h2><p>Selecciona tareas de la misma semana. Permanecen con su responsable provisional hasta elegirlas. Mientras estén en la ronda no se editan; cancela la ronda para volver a la asignación manual.</p><div class="field"><label>Lunes de la semana<input name="weekId" type="date" required value="${currentWeek()}"></label></div><div class="field"><label>Máximo de tareas por persona<input name="maxTasks" type="number" min="1" max="50" value="5" required></label></div><div class="field"><label>Carga máxima en puntos de tareas<input name="maxPoints" type="number" min="40" max="2000" value="150" required></label></div><p class="muted">Se cuenta también la carga asignada fuera de esta ronda. Baja: 10, media: 20, alta: 40.</p><fieldset><legend>Tareas disponibles</legend>${tasks.map(t=>`<label class="reward-check"><input name="taskIds" type="checkbox" value="${escape(t.id)}">${escape(t.nombre)} · ${escape(t.fecha)} · ${escape(t.prioridad)}</label>`).join('')||'<p>Crea primero las tareas en Tareas.</p>'}</fieldset><button class="btn primary">Guardar borrador</button></form>`;
+        panel.querySelector('form').onsubmit=async e=>{e.preventDefault();const form=new FormData(e.currentTarget);if(await act(e.currentTarget.querySelector('button'),'prepareSelection',{weekId:form.get('weekId'),maxTasks:Number(form.get('maxTasks')),maxPoints:Number(form.get('maxPoints')),taskIds:form.getAll('taskIds')}))panel.innerHTML='';};
+      };
+    }
+    listen(`${base}/selectionRounds`,value=>{rounds=value;render();});
+  }
+  function render(){if(closed)return;
+    if(view==='Clasificación'){
+      const sorted=[...rows].sort((a,b)=>b.taskPoints-a.taskPoints||a.uid.localeCompare(b.uid));
+      content.innerHTML=`<section class="card"><h2>Semana del ${escape(week)}</h2><p class="muted">Solo puntos por tareas validadas. Los empates se resuelven por identificador estable.</p>${sorted.map((r,i)=>`<article class="reward-row"><strong>${i+1}. ${escape(r.name)}</strong><span>${r.completedTasks} tareas · <strong>${r.taskPoints} puntos</strong></span></article>`).join('')||'<p>Aún no hay participación registrada en esta semana.</p>'}</section>`;
+    }else if(view==='Retos'){
+      const row=rows.find(r=>r.uid===uid);
+      content.innerHTML=`${!settings?'<p class="card">El administrador debe activar los méritos en Recompensas.</p>':''}${owner?'<p class="muted">Los retos premian a los integrantes. Puedes activarlos o desactivarlos para el espacio.</p>':''}<div class="reward-grid">${challenges.map(([id,name,description,points])=>{const p=row?.progress?.[id]||{value:0,goal:({productive:5,medium:3,consistent:5})[id]||1},won=row?.awarded?.includes(id),enabled=settings?.challenges?.[id]!==false;return `<article class="card reward-card"><span class="badge">${points} puntos</span><h2>${name}</h2><p>${description}</p><progress max="${p.goal}" value="${Math.min(p.value,p.goal)}" aria-label="Progreso de ${name}"></progress><small>${escape(p.detail||`${p.value}/${p.goal}`)}</small><strong>${won?'Premio obtenido':enabled?'En progreso':'Desactivado'}</strong>${owner?`<button class="btn secondary" data-challenge="${id}" data-enabled="${!enabled}">${enabled?'Desactivar':'Activar'}</button>`:''}</article>`;}).join('')}</div>`;
+      content.querySelectorAll('[data-challenge]').forEach(b=>b.onclick=()=>act(b,'updateChallengeSettings',{id:b.dataset.challenge,enabled:b.dataset.enabled==='true'}));
+    }else{
+      const name=id=>ctx.members().find(m=>m.id===id)?.nombre||'Integrante';
+      content.innerHTML=[...rounds].sort((a,b)=>b.weekId.localeCompare(a.weekId)).map(r=>`<section class="card selection-round"><h2>Semana del ${escape(r.weekId)}</h2><p><span class="badge">${({draft:'Borrador',open:'Abierta',completed:'Finalizada',cancelled:'Cancelada'})[r.status]}</span> · Ronda ${r.round}</p><p>Orden: ${r.order.map(id=>escape(name(id))).join(' → ')||'Se fija al abrir, con la clasificación de la semana anterior.'}</p><p>${r.status==='open'?r.turn?`Turno de ${escape(name(r.turn))}`:'Sin capacidad disponible. El administrador puede cancelar y asignar manualmente.':r.status==='draft'?'Se puede abrir desde el lunes de esta semana.':''}</p><p class="muted">Límite: ${r.maxTasks} tareas y ${r.maxPoints} puntos de carga por persona.</p><div class="space-actions">${owner&&r.status==='draft'?`<button class="btn primary" data-round="${r.id}" data-action="open">Abrir selección</button>`:''}${r.status==='open'&&(owner||r.turn===uid)?`<button class="btn secondary" data-round="${r.id}" data-action="pass">Pasar turno</button>`:''}${owner&&r.status==='open'?`<button class="btn secondary" data-round="${r.id}" data-action="distribute">Distribuir restantes</button>`:''}${owner&&['draft','open'].includes(r.status)?`<button class="btn danger" data-round="${r.id}" data-action="cancel">Cancelar ronda</button>`:''}</div>${Object.values(r.pool).map(t=>`<article class="reward-row"><div><strong>${escape(t.nombre)}</strong><small>${escape(t.fecha)} · ${escape(t.prioridad)}</small></div>${r.chosen[t.id]?`<span>Elegida por ${escape(name(r.chosen[t.id]))}</span>`:r.status==='open'&&r.turn===uid?`<button class="btn primary" data-round="${r.id}" data-action="choose" data-task="${t.id}">Elegir tarea</button>`:'<span>Pendiente de selección</span>'}</article>`).join('')}</section>`).join('')||'<p class="card">El administrador todavía no ha preparado una selección de tareas.</p>';
+      content.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>act(b,'selectionAction',{weekId:b.dataset.round,action:b.dataset.action,...(b.dataset.task?{taskId:b.dataset.task}:{})}));
+    }
+  }
+}

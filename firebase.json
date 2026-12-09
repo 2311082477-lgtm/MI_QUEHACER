@@ -1,0 +1,114 @@
+{
+  "hosting": {
+    "public": ".",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**",
+      "work/**",
+      "outputs/**",
+      "README.md",
+      "firestore.rules",
+      "assets/icons/casa-facil-source.png",
+      "assets/icons/mi-quehacer-source.png",
+      "storage.rules",
+      "functions/**",
+      "presta-facil/**",
+      "tests/**",
+      "**/*.md",
+      "firebase-debug.log",
+      "tests/**",
+      "**/package*.json",
+      "**/pnpm*",
+      "**/*debug*",
+      "**/*.log",
+      "server/**",
+      "scripts/**",
+      "docs/**",
+      "package.json",
+      "package-lock.json",
+      ".github/**",
+      ".git/**",
+      ".firebase/**",
+      ".github/**",
+      "**/.git/**",
+      "**/.firebase/**",
+      "notifications/**"
+    ],
+    "cleanUrls": false,
+    "headers": [
+      {
+        "source": "/sw.js",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      },
+      {
+        "source": "/manifest.json",
+        "headers": [
+          {
+            "key": "Content-Type",
+            "value": "application/manifest+json"
+          }
+        ]
+      },
+      {
+        "source": "**/*.js",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      },
+      {
+        "source": "/index.html",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      }
+    ]
+  },
+  "firestore": {
+    "rules": "firestore.rules"
+  },
+  "storage": {
+    "rules": "storage.rules"
+  },
+  "functions": {
+    "source": "functions",
+    "runtime": "nodejs20"
+  },
+  "emulators": {
+    "auth": {
+      "host": "127.0.0.1",
+      "port": 9099
+    },
+    "firestore": {
+      "host": "127.0.0.1",
+      "port": 8080
+    },
+    "functions": {
+      "host": "127.0.0.1",
+      "port": 5001
+    },
+    "storage": {
+      "host": "127.0.0.1",
+      "port": 9199
+    },
+    "hosting": {
+      "host": "127.0.0.1",
+      "port": 5000
+    },
+    "ui": {
+      "enabled": false
+    },
+    "singleProjectMode": true
+  }
+}
